@@ -27,10 +27,6 @@
 using namespace reactor::net;
 
 namespace {
-std::string upper(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    return s;
-}
 std::string tmpdir() {
     char tmpl[] = "/tmp/net-test-XXXXXX";
     char* d = mkdtemp(tmpl);
