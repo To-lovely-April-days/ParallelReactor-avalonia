@@ -31,9 +31,9 @@ const char* group_name(NetBackend::G g) {
 }
 }  // namespace
 
-NetBackend::NetBackend(Endpoint ep, std::string token, model::ModelMailbox& mailbox, UiQueue& ui)
+NetBackend::NetBackend(Endpoint ep, model::ModelMailbox& mailbox, UiQueue& ui)
     : ep_(ep), mailbox_(mailbox), ui_(ui) {
-    client_ = std::make_unique<NetClient>(ep, std::move(token), this);
+    client_ = std::make_unique<NetClient>(ep, this);
     actions_ = std::make_unique<NetActions>(*this);
     m_.connected = false;
     m_.alarmsLoaded = false;
@@ -144,10 +144,6 @@ void NetBackend::handle_hello(const json& j) {
     }
     send_subscribe();
     if (initial) fetch_events(std::max<int64_t>(0, head - 200), 1, false);
-    // 连上之前就有的控制申请（WS 只推变化）
-    get("/control", [this](const Reply& r) {
-        if (r.ok() && r.json.is_object()) handle_control(r.json);
-    });
 }
 
 void NetBackend::refresh_derived_locked() {
@@ -351,34 +347,7 @@ void NetBackend::on_ws_text(const std::string& text) {
     } else if (type == "error") {
         std::fprintf(stderr, "[net] WS error %s %s\n", j_str(j, "code").c_str(), j_str(j, "message").c_str());
     }
-    else if (type == "control") handle_control(j);
-    // pong / opEvent：界面不用（控制权状态在快照 mode 里）
-}
-
-// WS control / GET /control：只关心有没有待处理的申请（pending 为 null = 没有 / 已处理 / 已过期）
-void NetBackend::handle_control(const json& j) {
-    std::lock_guard<std::mutex> lk(mu_);
-    static const json kNull;
-    const json& p = j.contains("pending") ? j["pending"] : kNull;
-    if (p.is_object() && !j_str(p, "requestId").empty()) {
-        model::ControlPending c;
-        c.requestId = j_str(p, "requestId");
-        c.clientName = j_str(p, "clientName");
-        c.tokenName = j_str(p, "tokenName");
-        c.expiresAt = j_time(p, "expiresAt").value_or(0);
-        m_.controlPending = c;
-    } else {
-        m_.controlPending.reset();
-    }
-    publish_locked();
-}
-
-void NetBackend::clear_pending(const std::string& id) {
-    std::lock_guard<std::mutex> lk(mu_);
-    if (m_.controlPending && m_.controlPending->requestId == id) {
-        m_.controlPending.reset();
-        publish_locked();
-    }
+    // pong / opEvent：界面不用（远程控制状态在快照 remote 里）
 }
 
 // ============================================================ 定时 / 取数
@@ -1030,15 +999,5 @@ void NetActions::comm_reconnect(const std::string& module) {
     cmd("POST", "/device/comm/" + url_encode(module) + "/reconnect", json::object(), {NetBackend::Comm});
 }
 void NetActions::quit_app() { b_.quit_ = true; }  // 只退界面；reactord 照常跑
-// 允许 / 拒绝 PC 的控制申请（本地专用）。先在本地清掉待处理，弹窗不再弹；结果以后台推的 control 消息为准
-void NetActions::control_grant(const std::string& id) {
-    b_.clear_pending(id);
-    cmd("POST", "/control/requests/" + url_encode(id) + "/grant", json::object(), {}, "已允许 PC 远程控制");
-}
-void NetActions::control_take_back() { cmd("POST", "/control/take-back", json::object(), {}, "已收回控制权 · 回到触屏"); }
-void NetActions::control_deny(const std::string& id) {
-    b_.clear_pending(id);
-    cmd("POST", "/control/requests/" + url_encode(id) + "/deny", json::object(), {}, "已拒绝 PC 的控制申请");
-}
 
 }  // namespace reactor::hmi::net

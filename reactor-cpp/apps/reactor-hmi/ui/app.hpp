@@ -63,7 +63,6 @@ public:
 private:
     void update_topbar();
     void update_link_overlay();       // 断线：全屏盖一层「正在连接后台服务…」，挡住全部点击（设计文档 §8.1）
-    void update_control_request();    // PC 申请远程控制：弹「允许 / 拒绝」（决定记录 2026-11-26）
     model::Actions& act_;
     int w_, h_;
     lv_obj_t* screen_ = nullptr;
@@ -81,9 +80,6 @@ private:
     lv_obj_t* overlay_ = nullptr;
     lv_obj_t* link_ = nullptr;        // 断线盖层（lv_layer_sys，在所有弹窗之上）
     lv_obj_t* link_sub_ = nullptr;
-    lv_obj_t* ctl_dim_ = nullptr;     // 控制申请弹窗（遮罩）；关掉时由 DELETE 事件清空
-    lv_obj_t* ctl_left_ = nullptr;    // 弹窗里「xx s 后自动拒绝」那一行
-    std::string ctl_id_;              // 弹着的是哪一个申请
 };
 
 // 页面工厂（ui/pages/*.cpp）

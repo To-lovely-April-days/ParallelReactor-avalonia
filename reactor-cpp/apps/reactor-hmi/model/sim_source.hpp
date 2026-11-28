@@ -87,10 +87,7 @@ public:
     void comm_test(const std::string& module) override;
     void comm_reconnect(const std::string& module) override;
     void quit_app() override;
-    void control_grant(const std::string& id) override;
-    void control_deny(const std::string& id) override;
-    void control_take_back() override;
-    void inject_control_request();   // 预览：PC「实验室-PC2」申请远程控制
+    void inject_remote_controller();   // 预览：电脑「HTLab Helm · 实验室电脑」正在操作（顶栏「… 控制中」）
 
 private:
     void build_scenario();

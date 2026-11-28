@@ -20,6 +20,11 @@ using OptT = std::optional<int64_t>;  // UTC 毫秒
 
 // §6.3 mode
 struct ModeSnap { std::string control = "local"; OptS holder; };
+// 远程（2026-11-29，HTLab Helm 模式）：allowed = 触屏「允许远程控制」开关；controller = 最近 60 s 内有写命令被接受的电脑
+//（name 是电脑自报的 X-Client-Name，可能为空，空时显示 address）；clients = 连着的电脑（WS）
+struct RemoteClientSnap { OptS name; std::string address; OptT connectedAt; bool secure = false; };
+struct RemoteControllerSnap { OptS name; std::string address; OptT lastWriteAt; };
+struct RemoteSnap { bool allowed = false; std::optional<RemoteControllerSnap> controller; std::vector<RemoteClientSnap> clients; };
 // §6.3 estop（新后端恒为 false，保留字段兼容 PC）
 struct EstopSnap { bool active = false; std::string heat, stir, valves; OptT since; bool latched = false; bool restoredOnBoot = false; };
 struct CommSnap { bool temp = true, pressure = true, stir = true, io = true; };
@@ -97,6 +102,7 @@ struct TelemetrySnapshot {
     bool simulated = false;
     int64_t eventSeqApplied = 0;
     ModeSnap mode;
+    RemoteSnap remote;
     EstopSnap estop;
     CommSnap comm;
     std::vector<ChannelSnap> channels;  // 8 项，id 1..8

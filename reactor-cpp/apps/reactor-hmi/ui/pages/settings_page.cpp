@@ -722,8 +722,9 @@ private:
         const auto& N = m.x.net;
         header("网络", "连 WiFi 或网线；电脑远程看数据时用这里的地址");
         int lw = 559;
+        const int RH = 72;   // 左栏底下「允许远程控制」那一组的高度（WiFi 列表让出这块）
         int nh = 60 + 86 + 34 + (int)N.nearby.size() * 54 + 50;
-        lv_obj_t* g = group(body_, 18, 56, lw, std::min(nh, bh_ - 56 - 18), "");
+        lv_obj_t* g = group(body_, 18, 56, lw, std::min(nh, bh_ - 56 - 18 - RH - 12), "");
         label_at(g, 14, 18, "WiFi", 17, 700, col::INK);
         make_switch(g, 66, 14, N.wifiOn, [this](bool on) { act().wifi_enable(on); });
         lv_obj_t* rs = tool_btn(g, 0, 10, tr("重新搜索"), &ic::refresh18, col::INK, 40, 15);
@@ -776,7 +777,7 @@ private:
                 });
                 box(g, 14, y + 53, lw - 28, 1, col::DIV);
                 y += 54;
-                if (y > bh_ - 56 - 18 - 90) break;
+                if (y > bh_ - 56 - 18 - RH - 12 - 90) break;
             }
             icon(g, &ic::plus18, col::BLUE, 18, y + 16);
             lv_obj_t* hid = label_at(g, 44, y + 14, tr("加入隐藏网络…"), 15.5, 600, col::BLUE);
@@ -786,6 +787,7 @@ private:
                 });
             });
         }
+        remote_block(m, 18, bh_ - 18 - RH, lw, RH);
         int rx = 18 + lw + 13, rw = bw_ - 18 - rx;
         lv_obj_t* g2 = group(body_, rx, 56, rw, 88, "有线网络");
         kv_row(g2, 14, 36, rw - 28, "以太网", N.ethernetPlugged ? N.ethernetIp : std::string(tr("未插网线")), nullptr, false, 14, 400);
@@ -799,6 +801,16 @@ private:
         tls_block(m, rx, 156 + 262 + 12, rw);
     }
 
+    // 允许远程控制（决定记录 2026-11-29，同 TC-2）：关着时同一网络里的电脑（HTLab Helm）只能看，写命令一律被后台拒绝；
+    // 打开后任何电脑都能操作，不再申请 / 允许 / 收回。只能在触屏上改（PATCH /settings 只在本机入口上有）
+    void remote_block(const Model& m, int x, int y, int w, int h) {
+        lv_obj_t* g = group(body_, x, y, w, h, "");
+        int iw = w - 28;
+        row_text(g, 14, (h - 48) / 2, iw, "允许远程控制", "关着时电脑只能看；打开后同一网络里的电脑可以启动、停止和改设定", false, iw - 52 - 16);
+        make_switch(g, 14 + iw - 52, (h - 48) / 2 + 9, m.x.prefs.allowRemoteControl,
+                    [this](bool on) { act().patch_setting("remote.allowRemoteControl", on); });
+    }
+
     // 连接加密（PC 端 HTTPS / WSS）：证书指纹给操作员核对；PC 第一次连接时显示同一串，对上了才确认
     void tls_block(const Model& m, int x, int y, int w) {
         const auto& T = m.x.tls;
@@ -810,7 +822,7 @@ private:
             lv_obj_t* p = pill(g, tr("未加密"), col::AMBER, 0xfbf1e0, 13, nullptr, true);
             lv_obj_update_layout(p);
             lv_obj_set_pos(p, w - 14 - lv_obj_get_width(p), 12);
-            lv_obj_t* l = label_at(g, 14, 44, tr("PC 连接没有加密（api.json 里 \"tls\": false）：令牌和数据都是明文传输，只给还不支持加密的老版本 PC 端临时用。"),
+            lv_obj_t* l = label_at(g, 14, 44, tr("PC 连接没有加密（api.json 里 \"tls\": false）：数据明文传输，只给还不支持加密的老版本 PC 端临时用。"),
                                    13, 400, col::SEC);
             lv_obj_set_width(l, w - 28);
             lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);

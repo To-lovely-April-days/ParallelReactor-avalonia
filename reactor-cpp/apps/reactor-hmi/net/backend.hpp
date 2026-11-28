@@ -34,7 +34,7 @@ class NetActions;
 
 class NetBackend : public NetClient::Listener {
 public:
-    NetBackend(Endpoint ep, std::string token, model::ModelMailbox& mailbox, UiQueue& ui);
+    NetBackend(Endpoint ep, model::ModelMailbox& mailbox, UiQueue& ui);
     ~NetBackend() override;
     void start();
     void stop();
@@ -66,8 +66,6 @@ private:
     void done(G g);
     void get(const std::string& path, std::function<void(const Reply&)> fn, int timeout_ms = 10000);
     void handle_hello(const json& j);
-    void handle_control(const json& j);           // WS control / GET /control → 待处理的控制申请
-    void clear_pending(const std::string& id);    // 已允许 / 拒绝：本地先清掉，免得弹窗再弹
     void handle_telemetry(const json& j);
     void handle_event(const model::EventRecord& e);
     void add_events_locked(std::vector<model::EventRecord> ev);
@@ -166,9 +164,6 @@ public:
     void comm_test(const std::string& module) override;
     void comm_reconnect(const std::string& module) override;
     void quit_app() override;
-    void control_grant(const std::string& id) override;
-    void control_deny(const std::string& id) override;
-    void control_take_back() override;
 
 private:
     // 发一条写命令（cmd 队列）。成功时 ok_msg 非空就 toast；服务端 warnings 也 toast。

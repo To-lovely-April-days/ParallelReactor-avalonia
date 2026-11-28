@@ -41,7 +41,7 @@ std::string Reply::code() const {
     return {};
 }
 
-NetClient::NetClient(Endpoint ep, std::string token, Listener* l) : ep_(std::move(ep)), token_(std::move(token)), l_(l) {}
+NetClient::NetClient(Endpoint ep, Listener* l) : ep_(std::move(ep)), l_(l) {}
 
 NetClient::~NetClient() { stop(); }
 
@@ -123,7 +123,7 @@ void NetClient::ws_loop() {
     while (!stop_) {
         std::string err, left;
         int fd = connect_to(ep_, 2000, &err);
-        if (fd >= 0 && ws_handshake(fd, ep_, "/api/v1/ws", token_, 3000, &left, &err)) {
+        if (fd >= 0 && ws_handshake(fd, ep_, "/api/v1/ws", 3000, &left, &err)) {
             {
                 std::lock_guard<std::mutex> lk(wmu_);
                 ws_fd_ = fd;
@@ -239,7 +239,7 @@ bool NetClient::ws_session(int fd, const std::string& leftover) {
 
 void NetClient::lane_loop(Lane which) {
     auto& l = lanes_[which == Lane::Read ? 0 : 1];
-    HttpConn conn(ep_, token_);
+    HttpConn conn(ep_);
     int64_t last_tick = 0;
     while (!stop_) {
         Call c;

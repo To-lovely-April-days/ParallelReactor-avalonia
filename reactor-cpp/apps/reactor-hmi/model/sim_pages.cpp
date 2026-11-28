@@ -716,6 +716,16 @@ void SimSource::patch_setting(const std::string& k, double v) {
     else if (k == "ui.gasWaitMaxMin") x.prefs.gasWaitMaxMin = v;
     else if (k == "ui.retentionDays") x.prefs.retentionDays = v;
     else if (k == "ui.preflightChecklist") x.prefs.preflightChecklist = v != 0;
+    else if (k == "remote.allowRemoteControl") {
+        // 同后台：关掉开关时「控制中」立即消失（电脑再发写命令会被 403 拒绝）
+        x.prefs.allowRemoteControl = v != 0;
+        m_.snap.remote.allowed = v != 0;
+        if (v == 0) {
+            m_.snap.remote.controller.reset();
+            m_.snap.mode.control = "local";
+            m_.snap.mode.holder.reset();
+        }
+    }
     s.revision++;
 }
 void SimSource::patch_setting_str(const std::string& k, const std::string& v) {
@@ -806,27 +816,18 @@ void SimSource::comm_reconnect(const std::string& id) {
     if (id == "stir") m_.snap.stir.online = true;
 }
 void SimSource::quit_app() {}
-void SimSource::control_grant(const std::string& id) {
-    if (m_.controlPending && m_.controlPending->requestId == id) {
-        m_.controlPending.reset();
-        m_.snap.mode.control = "remote";
-        m_.snap.mode.holder = std::string("实验室-PC2");
-    }
-}
-void SimSource::control_deny(const std::string& id) {
-    if (m_.controlPending && m_.controlPending->requestId == id) m_.controlPending.reset();
-}
-void SimSource::control_take_back() {
-    m_.snap.mode.control = "local";
-    m_.snap.mode.holder.reset();
-}
-void SimSource::inject_control_request() {
-    ControlPending p;
-    p.requestId = "req-sim-1";
-    p.clientName = "实验室-PC2";
-    p.tokenName = "lab-pc";
-    p.expiresAt = now_ + 60 * 1000;
-    m_.controlPending = p;
+void SimSource::inject_remote_controller() {
+    // 预览：远程控制已打开、电脑「HTLab Helm · 实验室电脑」刚下过一条命令 → 顶栏「… 控制中」
+    m_.x.prefs.allowRemoteControl = true;
+    m_.snap.remote.allowed = true;
+    RemoteControllerSnap c;
+    c.name = std::string("HTLab Helm · 实验室电脑");
+    c.address = "192.168.1.20";
+    c.lastWriteAt = now_;
+    m_.snap.remote.controller = c;
+    m_.snap.remote.clients = {RemoteClientSnap{c.name, c.address, now_ - 15 * 60 * 1000, true}};
+    m_.snap.mode.control = "remote";
+    m_.snap.mode.holder = c.name;
 }
 
 }  // namespace reactor::hmi::model

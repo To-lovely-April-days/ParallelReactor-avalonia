@@ -78,7 +78,7 @@ public:
         virtual void on_ws_closed(const std::string& why) = 0;
         virtual void on_tick(int64_t mono) = 0;               // read 线程，约每 250 ms
     };
-    NetClient(Endpoint ep, std::string token, Listener* l);
+    NetClient(Endpoint ep, Listener* l);
     ~NetClient();
     void start();
     void stop();
@@ -101,7 +101,6 @@ private:
     void lane_loop(Lane which);
     bool ws_session(int fd, const std::string& leftover);
     Endpoint ep_;
-    std::string token_;
     Listener* l_;
     std::atomic<bool> stop_{false}, ws_up_{false}, kick_{false};
     std::atomic<int> reconnects_{0};

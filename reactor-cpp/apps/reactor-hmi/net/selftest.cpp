@@ -157,7 +157,11 @@ json telemetry_json(int64_t seq) {
         chs.push_back(c);
     }
     return {{"type", "telemetry"}, {"seq", seq}, {"ts", "2026-11-26T06:00:01.200Z"}, {"simulated", true}, {"eventSeqApplied", 3},
-            {"mode", {{"control", "local"}, {"holder", nullptr}}},
+            {"mode", {{"control", "remote"}, {"holder", "HTLab Helm · 实验室电脑"}}},
+            {"remote", {{"allowed", true},
+                        {"controller", {{"name", "HTLab Helm · 实验室电脑"}, {"address", "192.168.1.20"}, {"lastWriteAt", "2026-11-26T06:00:00.500Z"}}},
+                        {"clients", {{{"name", "HTLab Helm · 实验室电脑"}, {"address", "192.168.1.20"}, {"connectedAt", "2026-11-26T05:50:00Z"}, {"secure", true}},
+                                     {{"name", nullptr}, {"address", "192.168.1.31"}, {"connectedAt", "2026-11-26T05:55:00Z"}, {"secure", true}}}}}},
             {"estop", {{"active", false}, {"heat", ""}, {"stir", ""}, {"valves", ""}, {"latched", false}, {"restoredOnBoot", false}}},
             {"comm", {{"temp", true}, {"pressure", true}, {"stir", true}, {"io", true}}},
             {"channels", chs},
@@ -186,7 +190,8 @@ FakeResp handle(const FakeReq& q, ServerState& st) {
                   {"alarms", {{"overPressurePsi", 377.1}, {"overTempC", 200}, {"stopHeatOnOverPressure", true}, {"heatTimeoutMin", 20}, {"pressDeviationPsi", 8}}},
                   {"leakTest", {{"testPsi", 50}, {"settleMin", 10}, {"measureMin", 30}, {"rateLimitPsiPerHr", 2}, {"reminderDays", 7}, {"lastTestUtc", nullptr}}},
                   {"pressure", {{"fullScaleMPa", 4.0}}}, {"revision", st.settingsRev.load()},
-                  {"ui", {{"theme", "dark"}, {"preflightChecklist", false}}}, {"program", {{"gasWaitMaxMin", 45}}}, {"storage", {{"retentionDays", 120}}}};
+                  {"ui", {{"theme", "dark"}, {"preflightChecklist", false}}}, {"program", {{"gasWaitMaxMin", 45}}}, {"storage", {{"retentionDays", 120}}},
+                  {"remote", {{"allowRemoteControl", true}}}};
         return {200, s.dump()};
     }
     if (is("PATCH", "/api/v1/settings")) {
@@ -277,7 +282,7 @@ void integ_http(const std::string& path) {
     check(srv.start([&](const FakeReq& q) { return handle(q, st); }), "假服务器起来");
     Endpoint ep;
     parse_endpoint("unix:" + path, ep);
-    HttpConn c(ep, "tok");
+    HttpConn c(ep);
     HttpRequest r;
     HttpResponse res;
     std::string err;
@@ -287,7 +292,7 @@ void integ_http(const std::string& path) {
     r.target = "/api/v1/alarms";
     check(c.exec(r, res, &err) && res.status == 200 && srv.http_connects() == conns, "HttpConn keep-alive 复用同一条连接");
     auto lg = srv.log();
-    check(!lg.empty() && lg.back().header("Authorization") && *lg.back().header("Authorization") == "Bearer tok", "带 Bearer 令牌");
+    check(!lg.empty() && !lg.back().header("Authorization"), "不带 Authorization（没有令牌了，远程靠触屏开关）");
     r.target = "/api/v1/close";
     check(c.exec(r, res, &err) && res.body == "{\"closed\":true}", "HttpConn 读到断开为止");
     r.target = "/api/v1/alarms";
@@ -304,7 +309,7 @@ void integ_http(const std::string& path) {
     auto l2 = srv2.log();
     check(!l2.empty() && l2.back().body == "{}" && l2.back().header("Content-Length") && *l2.back().header("Content-Length") == "2", "Content-Length 对");
     srv2.stop();
-    HttpConn dead(ep, "");
+    HttpConn dead(ep);
     r.method = "GET";
     check(!dead.exec(r, res, &err) && !err.empty(), "连不上时返回错误：" + err);
 }
@@ -318,7 +323,7 @@ void integ_backend(const std::string& path) {
     model::ModelMailbox mb;
     UiQueue ui;
     g_cur.reset();
-    NetBackend b(ep, "", mb, ui);
+    NetBackend b(ep, mb, ui);
     std::vector<std::pair<bool, std::string>> results;
     b.actions().on_result = [&](bool ok, const std::string& msg) { results.push_back({ok, msg}); };
     b.start();
@@ -336,6 +341,13 @@ void integ_backend(const std::string& path) {
     check(m->chanset[0].band == 1.5 && !m->chanset[0].antiOvershoot && m->chanset[0].heatOn, "通道扩展 bandC / antiOvershoot / heatOn");
     check(!m->ch(7).installed && m->ch(2).installed, "idle 的路在界面上算停用");
     check(m->bootAt == parse_iso_ms("2026-11-26T00:00:00Z").value(), "system.bootAt");
+    check(m->snap.remote.allowed && m->snap.remote.controller && m->snap.remote.controller->name &&
+              *m->snap.remote.controller->name == "HTLab Helm · 实验室电脑" && m->snap.remote.controller->address == "192.168.1.20" &&
+              m->snap.remote.controller->lastWriteAt == parse_iso_ms("2026-11-26T06:00:00.500Z"),
+          "快照 remote：allowed、controller 名字 / 地址 / lastWriteAt");
+    check(m->snap.remote.clients.size() == 2 && !m->snap.remote.clients[1].name && m->snap.remote.clients[1].address == "192.168.1.31" &&
+              m->snap.remote.clients[0].secure,
+          "快照 remote.clients（没报名字的为空）");
     // progress
     json pg = {{"type", "progress"}, {"ts", "2026-11-26T06:00:01Z"},
                {"channels", {{{"id", 1}, {"programName", "加氢筛选-A"}, {"steps", {{{"type", "leak"}, {"name", "气密检查"}}, {{"type", "heat"}, {"name", "升温"}}}},
@@ -363,6 +375,7 @@ void integ_backend(const std::string& path) {
     m = latest(mb);
     check(m->x.prefs.theme == "dark" && !m->x.prefs.preflightChecklist && m->x.prefs.gasWaitMaxMin == 45 && m->x.prefs.retentionDays == 120,
           "设置扩展 ui / program / storage");
+    check(m->x.prefs.allowRemoteControl, "GET /settings remote.allowRemoteControl");
     check(!m->x.library.empty() && std::fabs(m->x.library[0].prog.steps[0].num("pres") - 435.1) < 0.01 &&
               std::fabs(m->x.library[0].prog.steps[0].num("maxDrop") - 2.0) < 0.01 && m->x.library[0].prog.revision == 3,
           "程序库 MPa → psi（压力 1 位、压降 2 位）、revision");
@@ -382,6 +395,7 @@ void integ_backend(const std::string& path) {
     A.patch_setting("alarms.overTempC", 180);
     A.patch_setting("ui.preflightChecklist", 0);
     A.patch_setting("ui.retentionDays", 30);
+    A.patch_setting("remote.allowRemoteControl", 0);
     model::ProgramDoc d;
     d.name = "新程序";
     model::StepDoc s1;
@@ -413,7 +427,7 @@ void integ_backend(const std::string& path) {
     auto* r2 = find_req(lg, "PUT", "/api/v1/channels/3/temperature/setpoint");
     check(r2 && json::parse(r2->body)["tempC"] == 85.5, "设定温度 → PUT …/temperature/setpoint");
     int over_n = 0;
-    bool saw_retry = false, saw_bool = false, saw_ret = false;
+    bool saw_retry = false, saw_bool = false, saw_ret = false, saw_remote = false;
     for (auto& r : lg) {
         if (r.method != "PATCH") continue;
         json b2 = json::parse(r.body);
@@ -423,11 +437,15 @@ void integ_backend(const std::string& path) {
         }
         if (b2["values"].contains("ui.preflightChecklist") && b2["values"]["ui.preflightChecklist"] == false) saw_bool = true;
         if (b2["values"].contains("storage.retentionDays") && b2["values"]["storage.retentionDays"] == 30) saw_ret = true;
+        if (b2["values"].contains("remote.allowRemoteControl") && b2["values"]["remote.allowRemoteControl"].is_boolean() &&
+            b2["values"]["remote.allowRemoteControl"] == false)
+            saw_remote = true;
     }
     check(over_n == 2, "PATCH /settings：REVISION_CONFLICT 后取最新 revision 重发一次（只重发一次）");
     check(saw_retry, "重发用的是新的 revision（≥ 8）");
-    check(st.settingsRev >= 11, "三项设置最后都改成功了（revision 7 → 冲突 8 → 三次成功 11）");
+    check(st.settingsRev >= 12, "四项设置最后都改成功了（revision 7 → 冲突 8 → 四次成功 12）");
     check(saw_bool && saw_ret, "开关类设置发 JSON 布尔；ui.retentionDays → storage.retentionDays");
+    check(saw_remote, "允许远程控制 → PATCH /settings {remote.allowRemoteControl: false}（JSON 布尔）");
     auto* r3 = find_req(lg, "POST", "/api/v1/library/programs");
     check(r3 && std::fabs(json::parse(r3->body)["steps"][0]["params"]["pres"].get<double>() - 3.0) < 1e-3 &&
               std::fabs(json::parse(r3->body)["steps"][0]["params"]["maxDrop"].get<double>() - 0.01379) < 1e-4,

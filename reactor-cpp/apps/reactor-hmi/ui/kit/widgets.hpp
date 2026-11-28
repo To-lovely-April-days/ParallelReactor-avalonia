@@ -22,12 +22,12 @@ public:
     lv_obj_t* create(lv_obj_t* parent, int width);
     void set_nav(int sel);  // 0..4；-1 = 都不选（报警页）
     void set_status(bool connected, bool simulated);
-    void set_remote(bool remote, const std::string& holder);  // PC 拿着控制权：顶栏挂「PC 控制中」，点它收回
+    void set_remote(bool remote, const std::string& who);  // 电脑在操作（60 s 内有被接受的写命令）：顶栏挂「<名字> 控制中」，只显示
     void set_bell(int count, int worst_tier, bool selected);
     void set_time(int64_t utc_ms);
     void relayout();
     std::function<void(int)> on_nav;
-    std::function<void()> on_bell, on_lang, on_remote;
+    std::function<void()> on_bell, on_lang;
 
 private:
     lv_obj_t* root_ = nullptr;
@@ -36,6 +36,8 @@ private:
     lv_obj_t* bell_ = nullptr; lv_obj_t* bell_icon_ = nullptr; lv_obj_t* bell_badge_ = nullptr; lv_obj_t* bell_num_ = nullptr;
     lv_obj_t* globe_ = nullptr; lv_obj_t* time_ = nullptr; lv_obj_t* date_ = nullptr;
     int width_ = 1280;
+    std::string remote_who_;    // 正在操作的电脑（名字或地址）；顶栏按剩下的宽度截短
+    std::string fit_remote_text(int avail) const;
 };
 
 // ============================================================ 页签卡片（44 高，白底圆角 10）

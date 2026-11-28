@@ -133,7 +133,7 @@ bool WsDecoder::parse() {
     }
 }
 
-bool ws_handshake(int fd, const Endpoint& ep, const std::string& path, const std::string& token, int timeout_ms,
+bool ws_handshake(int fd, const Endpoint& ep, const std::string& path, int timeout_ms,
                   std::string* leftover, std::string* err) {
     int64_t deadline = mono_ms() + timeout_ms;
     std::string key = base64(random_bytes(16));
@@ -141,7 +141,7 @@ bool ws_handshake(int fd, const Endpoint& ep, const std::string& path, const std
     r.method = "GET";
     r.target = path;
     r.headers = {{"Upgrade", "websocket"}, {"Connection", "Upgrade"}, {"Sec-WebSocket-Key", key}, {"Sec-WebSocket-Version", "13"}};
-    std::string wire = build_request(ep, r, token);
+    std::string wire = build_request(ep, r);
     if (!send_all(fd, wire.data(), wire.size(), deadline, err)) return false;
     std::string got;
     char buf[4096];

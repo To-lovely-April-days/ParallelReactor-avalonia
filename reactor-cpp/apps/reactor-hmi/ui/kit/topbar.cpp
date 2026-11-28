@@ -12,6 +12,8 @@ namespace reactor::hmi::kit {
 namespace {
 const lv_image_dsc_t* NAV_ICON[5] = {&ic::nav_overview28, &ic::nav_program28, &ic::nav_curve28, &ic::nav_records28, &ic::nav_settings28};
 const char* NAV_TEXT[5] = {"总览", "程序", "曲线", "记录", "设置"};
+constexpr int kNavX = 345, kNavStep = 86, kNavW = 76;
+constexpr int kNavRight = kNavX + 4 * kNavStep + kNavW;   // 最后一个导航钮的右边
 }  // namespace
 
 lv_obj_t* TopBar::create(lv_obj_t* parent, int width) {
@@ -25,8 +27,8 @@ lv_obj_t* TopBar::create(lv_obj_t* parent, int width) {
     lv_obj_t* sub = label_at(root_, 20 + lv_obj_get_width(brand) + 12, MID - 9, tr("八通道平行反应仪 · HT-PR8"), 13.5, 400, 0xffffff);
     lv_obj_set_style_text_opa(sub, 184, 0);
     for (int i = 0; i < 5; ++i) {
-        int bx = 345 + i * 86;
-        lv_obj_t* b = box(root_, bx, T + 2, 76, 76, 0, 0, true);
+        int bx = kNavX + i * kNavStep;
+        lv_obj_t* b = box(root_, bx, T + 2, kNavW, kNavW, 0, 0, true);
         on_tap(b, [this, i] { if (on_nav) on_nav(i); });
         nav_circle_[i] = box(b, 14, 3, 48, 48, 0xffffff, 24);
         nav_icon_[i] = icon(nav_circle_[i], NAV_ICON[i], 0xffffff);
@@ -48,10 +50,7 @@ lv_obj_t* TopBar::create(lv_obj_t* parent, int width) {
     lv_obj_set_style_radius(remote_, 6, 0);
     lv_obj_set_style_pad_hor(remote_, 9, 0);
     lv_obj_set_style_pad_ver(remote_, 4, 0);
-    lv_obj_add_flag(remote_, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(remote_, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(remote_, 12);
-    on_tap(remote_, [this] { if (on_remote) on_remote(); });
+    lv_obj_add_flag(remote_, LV_OBJ_FLAG_HIDDEN);   // 只显示，不能点
 
     // 铃铛 / 地球：52 的圆，平时淡白底（好认出是按钮），铃铛选中时整圆变白
     int bell_x = width - kBellFromRight - 26;
@@ -92,6 +91,12 @@ void TopBar::relayout() {
         x -= 14;
     }
     if (!lv_obj_has_flag(remote_, LV_OBJ_FLAG_HIDDEN)) {
+        // 「… 控制中」不能压到导航圆钮上：左边界 = 最后一个导航钮右边 + 16，再给「● 已连接」留位置。
+        // 放不下时先只留「·」后面的电脑名（前面通常是软件名 HTLab Helm），再不行把名字截短加「…」，「控制中」始终留着
+        int avail = x - (kNavRight + 16) - (lv_obj_get_width(conn_) + 15) - 14 - 18;   // 18 = 左右内边距
+        std::string t = fit_remote_text(avail);
+        if (t != lv_label_get_text(remote_)) lv_label_set_text(remote_, t.c_str());
+        lv_obj_update_layout(remote_);
         int rw = lv_obj_get_width(remote_), rh = lv_obj_get_height(remote_);
         x -= rw;
         lv_obj_set_pos(remote_, x, MID - rh / 2);
@@ -124,21 +129,32 @@ void TopBar::set_status(bool connected, bool simulated) {
     relayout();
 }
 
-void TopBar::set_remote(bool remote, const std::string& holder) {
-    bool was = !lv_obj_has_flag(remote_, LV_OBJ_FLAG_HIDDEN);
-    // 「Coalesce · 实验室电脑」→「Coalesce 控制中 · 实验室电脑」；只有一个名字时「PC 控制中 · 名字」
-    std::string t;
-    size_t dot = holder.find(" · ");
-    if (holder.empty()) t = tr("PC 控制中");
-    else if (dot != std::string::npos) t = trf("%s 控制中 · %s", holder.substr(0, dot).c_str(), holder.substr(dot + std::string(" · ").size()).c_str());
-    else t = trf("PC 控制中 · %s", holder.c_str());
-    if (remote == was && (!remote || t == lv_label_get_text(remote_))) return;
-    if (remote) {
-        lv_label_set_text(remote_, t.c_str());
-        lv_obj_remove_flag(remote_, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(remote_, LV_OBJ_FLAG_HIDDEN);
+std::string TopBar::fit_remote_text(int avail) const {
+    const lv_font_t* f = font(13, 600);
+    if (remote_who_.empty()) return tr("PC 控制中");
+    auto make = [](const std::string& n) { return trf("%s 控制中", n.c_str()); };
+    std::string n = remote_who_;
+    if (text_width(make(n).c_str(), f) <= avail) return make(n);
+    size_t dot = n.find(" · ");
+    if (dot != std::string::npos && dot + 4 < n.size()) n = n.substr(dot + std::string(" · ").size());
+    if (text_width(make(n).c_str(), f) <= avail) return make(n);
+    // 按 UTF-8 字符从尾巴上一个个去掉，补「…」
+    while (!n.empty()) {
+        size_t k = n.size() - 1;
+        while (k > 0 && (static_cast<unsigned char>(n[k]) & 0xC0) == 0x80) --k;
+        n.erase(k);
+        if (n.empty() || text_width(make(n + "…").c_str(), f) <= avail) break;
     }
+    return make(n + "…");
+}
+
+void TopBar::set_remote(bool remote, const std::string& who) {
+    bool was = !lv_obj_has_flag(remote_, LV_OBJ_FLAG_HIDDEN);
+    // 「HTLab Helm · 实验室电脑 控制中」；电脑没报名字时用它的地址「192.168.1.20 控制中」。只显示，不能点
+    if (remote == was && (!remote || who == remote_who_)) return;
+    remote_who_ = remote ? who : std::string();
+    if (remote) lv_obj_remove_flag(remote_, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(remote_, LV_OBJ_FLAG_HIDDEN);
     relayout();
 }
 

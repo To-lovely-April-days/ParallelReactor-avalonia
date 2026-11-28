@@ -43,7 +43,7 @@ private:
 
 // 客户端握手：在已连上的 fd 上发 Upgrade 请求、收 101、核对 Sec-WebSocket-Accept。
 // leftover：101 响应后面已经收到的帧数据（交给解码器）。
-bool ws_handshake(int fd, const Endpoint& ep, const std::string& path, const std::string& token, int timeout_ms,
+bool ws_handshake(int fd, const Endpoint& ep, const std::string& path, int timeout_ms,
                   std::string* leftover, std::string* err);
 
 }  // namespace reactor::hmi::net

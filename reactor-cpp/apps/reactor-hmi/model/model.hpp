@@ -67,15 +67,8 @@ struct AlarmItem { AlarmDto dto; AlarmExt ext; };
 struct CurveSeg { double tempC; double minutes; };
 struct ChanSetExt { double band = 2; bool antiOvershoot = true; bool heatOn = false; std::vector<CurveSeg> curve; };
 
-// PC 申请远程控制、等触屏允许 / 拒绝（WS control 消息的 pending、GET /control 的 pending）
-struct ControlPending {
-    std::string requestId, clientName, tokenName;
-    int64_t expiresAt = 0;   // UTC 毫秒；0 = 不知道
-};
-
 struct Model {
     bool connected = true;
-    std::optional<ControlPending> controlPending;  // 有待处理的控制申请 → 弹「允许 / 拒绝」
     std::string linkStatus;             // 断线时盖层下面的小字（连的哪里、第几次、为什么连不上），net/ 填
     TelemetrySnapshot snap;
     SettingsDto settings;

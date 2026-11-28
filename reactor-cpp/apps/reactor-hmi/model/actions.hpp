@@ -89,10 +89,6 @@ public:
     virtual void comm_test(const std::string& module) = 0;        // POST /device/comm/{module}/test
     virtual void comm_reconnect(const std::string& module) = 0;   // POST /device/comm/{module}/reconnect
     virtual void quit_app() = 0;                                  // 退出触屏程序（只退界面，reactord 照常跑）
-    // —— 控制权（本地专用）——
-    virtual void control_grant(const std::string& request_id) = 0;  // POST /control/requests/{id}/grant
-    virtual void control_deny(const std::string& request_id) = 0;   // POST /control/requests/{id}/deny
-    virtual void control_take_back() = 0;                           // POST /control/take-back（PC 控制中 → 收回到触屏）
 
     // 命令结果回调（ok, 文案）。实现方在 LVGL 线程里调用。
     std::function<void(bool, const std::string&)> on_result;
@@ -153,9 +149,6 @@ public:
     void comm_test(const std::string& module) override;
     void comm_reconnect(const std::string& module) override;
     void quit_app() override;
-    void control_grant(const std::string& id) override;
-    void control_deny(const std::string& id) override;
-    void control_take_back() override;
 
 private:
     Actions* fwd_;

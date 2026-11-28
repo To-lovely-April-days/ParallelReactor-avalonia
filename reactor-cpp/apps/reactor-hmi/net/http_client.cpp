@@ -365,14 +365,13 @@ int HttpParser::finish_eof() {
 }
 
 // ------------------------------------------------------------ 连接
-std::string build_request(const Endpoint& ep, const HttpRequest& r, const std::string& token, bool keep_alive) {
+std::string build_request(const Endpoint& ep, const HttpRequest& r, bool keep_alive) {
     std::string s;
     s.reserve(256 + r.body.size());
     s += r.method + " " + r.target + " HTTP/1.1\r\n";
     s += "Host: " + std::string(ep.is_unix ? "localhost" : ep.host + ":" + std::to_string(ep.port)) + "\r\n";
     s += "User-Agent: reactor-hmi\r\n";
     s += "Accept: application/json\r\n";
-    if (!token.empty()) s += "Authorization: Bearer " + token + "\r\n";
     for (auto& kv : r.headers) s += kv.first + ": " + kv.second + "\r\n";
     if (!r.body.empty() || r.method == "POST" || r.method == "PUT" || r.method == "PATCH") {
         if (!r.body.empty()) s += "Content-Type: application/json; charset=utf-8\r\n";
@@ -397,7 +396,7 @@ bool HttpConn::once(const HttpRequest& r, HttpResponse& out, std::string* err, b
         if (fd_ < 0) return false;
         pending_.clear();
     }
-    std::string wire = build_request(ep_, r, token_);
+    std::string wire = build_request(ep_, r);
     if (!send_all(fd_, wire.data(), wire.size(), deadline, err)) return false;
     HttpParser ps(HttpParser::Response);
     ps.reset(r.method == "HEAD");

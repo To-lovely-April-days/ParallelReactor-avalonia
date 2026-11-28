@@ -181,6 +181,28 @@ bool parse_snapshot(const json& j, m::TelemetrySnapshot& s, SnapExt& ext) {
     const json& md = sub(j, "mode");
     s.mode.control = j_str(md, "control", "local");
     s.mode.holder = j_optstr(md, "holder");
+    // remote（2026-11-29）：允许远程控制开关、正在操作的电脑、连着的电脑
+    const json& rm = sub(j, "remote");
+    s.remote.allowed = j_bool(rm, "allowed");
+    s.remote.controller.reset();
+    const json& rc = sub(rm, "controller");
+    if (rc.is_object()) {
+        m::RemoteControllerSnap c;
+        c.name = j_optstr(rc, "name");
+        c.address = j_str(rc, "address");
+        c.lastWriteAt = j_time(rc, "lastWriteAt");
+        s.remote.controller = c;
+    }
+    s.remote.clients.clear();
+    for (auto& c : sub(rm, "clients")) {
+        if (!c.is_object()) continue;
+        m::RemoteClientSnap k;
+        k.name = j_optstr(c, "name");
+        k.address = j_str(c, "address");
+        k.connectedAt = j_time(c, "connectedAt");
+        k.secure = j_bool(c, "secure");
+        s.remote.clients.push_back(k);
+    }
     const json& es = sub(j, "estop");
     s.estop.active = j_bool(es, "active");
     const json& cm = sub(j, "comm");
@@ -437,6 +459,7 @@ void parse_settings(const json& j, m::SettingsDto& s, m::PagesExt& x) {
     P.preflightChecklist = j_bool(ui, "preflightChecklist", P.preflightChecklist);
     P.gasWaitMaxMin = j_num(sub(j, "program"), "gasWaitMaxMin", P.gasWaitMaxMin);
     P.retentionDays = j_num(sub(j, "storage"), "retentionDays", P.retentionDays);
+    P.allowRemoteControl = j_bool(sub(j, "remote"), "allowRemoteControl", P.allowRemoteControl);
     x.retentionDaysShown = static_cast<int>(P.retentionDays);
 }
 
@@ -445,7 +468,9 @@ std::string wire_setting_key(const std::string& k) {
     if (k == "ui.retentionDays") return "storage.retentionDays";
     return k;
 }
-bool setting_is_bool(const std::string& k) { return k == "alarms.stopHeatOnOverPressure" || k == "ui.preflightChecklist"; }
+bool setting_is_bool(const std::string& k) {
+    return k == "alarms.stopHeatOnOverPressure" || k == "ui.preflightChecklist" || k == "remote.allowRemoteControl";
+}
 bool setting_is_string(const std::string& k) {
     return k == "ui.pressureUnit" || k == "ui.tempUnit" || k == "ui.theme" || k == "ui.keyboard";
 }

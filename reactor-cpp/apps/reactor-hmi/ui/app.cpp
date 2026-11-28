@@ -26,33 +26,16 @@ void App::build(lv_obj_t* screen) {
     };
     top_.on_bell = [this] { go(PageId::Alarm); };
     top_.on_lang = [this] { open_lang(); };
-    top_.on_remote = [this] {
-        kit::DialogSpec s;
-        s.w = 560;
-        s.color = col::BLUE;
-        s.icon = &kit::ic::info22;
-        s.title = tr("收回控制权？");
-        s.secondary = tr("不收回");
-        s.primary = tr("收回");
-        s.on_primary = [this] { act_.control_take_back(); };
-        std::string holder = model_ && model_->snap.mode.holder ? *model_->snap.mode.holder : std::string();
-        s.body = [holder](lv_obj_t* b, int w) {
-            std::string t = holder.empty() ? std::string(tr("现在由 PC 控制。收回后 PC 只能看，不能再操作；设备照常运行。"))
-                                           : trf("现在由「%s」控制。收回后 PC 只能看，不能再操作；设备照常运行。", holder.c_str());
-            lv_obj_t* l = label_at(b, 0, 0, t.c_str(), 15, 400, col::INK);
-            lv_obj_set_width(l, w);
-            lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-            return 48;
-        };
-        kit::Dialog::open(s);
-    };
     content_ = box(screen, 0, kTopH, w_, h_ - kTopH, 0, 0, true);
 }
 
 void App::update_topbar() {
     const model::Model& m = *model_;
     top_.set_status(m.connected, m.snap.simulated);
-    top_.set_remote(m.snap.mode.control == "remote", m.snap.mode.holder.value_or(""));
+    // PC 控制中：最近 60 s 内有写命令被接受的那台电脑（快照 remote.controller）；没报名字就显示地址
+    const auto& rc = m.snap.remote.controller;
+    std::string who = rc ? (rc->name && !rc->name->empty() ? *rc->name : rc->address) : std::string();
+    top_.set_remote(rc.has_value(), who);
     int worst = 3;
     for (auto& a : m.alarms)
         if (a.dto.state == "active" && a.ext.tier && a.ext.tier < worst) worst = a.ext.tier;
@@ -79,7 +62,6 @@ void App::apply(std::shared_ptr<const model::Model> m) {
     if (!cur_) go(page_, arg_);
     update_topbar();
     update_link_overlay();
-    update_control_request();
     if (cur_) cur_->update(*model_);
     if (overlay_update) overlay_update(*model_);
     // 新出现的报警按级别弹出。界面启动前就有的不弹（在报警页、铃铛上可见）：连后台时第一份快照里还没有报警表，
@@ -127,60 +109,6 @@ void App::update_link_overlay() {
         lv_label_set_long_mode(link_sub_, LV_LABEL_LONG_WRAP);
     }
     lv_label_set_text(link_sub_, m.linkStatus.c_str());
-}
-
-void App::update_control_request() {
-    const auto& pend = model_->controlPending;
-    // 申请没了（已处理 / 过期 / 被别处处理）或换了一个：关掉旧弹窗
-    if (ctl_dim_ && (!pend || pend->requestId != ctl_id_)) {
-        lv_obj_delete(ctl_dim_);   // DELETE 事件里清空 ctl_dim_ / ctl_left_
-    }
-    if (!pend) { ctl_id_.clear(); return; }
-    auto left_text = [this, &pend]() -> std::string {
-        std::string who = pend->tokenName.empty() ? std::string() : trf("令牌 %s", pend->tokenName.c_str());
-        if (pend->expiresAt <= 0) return who;
-        int64_t s = std::max<int64_t>(0, (pend->expiresAt - model_->snap.ts + 999) / 1000);
-        std::string t = trf("%lld s 后自动拒绝", (long long)s);
-        return who.empty() ? t : who + " · " + t;
-    };
-    if (ctl_dim_) {  // 同一个申请：只刷新倒计时
-        if (ctl_left_) lv_label_set_text(ctl_left_, left_text().c_str());
-        return;
-    }
-    if (pend->requestId == ctl_id_) return;  // 这一个已经点过了（等后台确认）
-    ctl_id_ = pend->requestId;
-    std::string id = pend->requestId;
-    std::string client = pend->clientName.empty() ? pend->tokenName : pend->clientName;
-    std::string head = trf("「%s」申请控制这台设备", client.c_str());
-    std::string sub = left_text();
-    kit::DialogSpec s;
-    s.w = 600;
-    s.color = col::BLUE;
-    s.icon = &kit::ic::info22;
-    s.title = tr("PC 申请远程控制");
-    s.secondary = tr("拒绝");
-    s.primary = tr("允许");
-    s.on_primary = [this, id] { act_.control_grant(id); };
-    s.on_secondary = [this, id] { act_.control_deny(id); };
-    lv_obj_t** left = &ctl_left_;
-    s.body = [head, sub, left](lv_obj_t* b, int w) {
-        lv_obj_t* h = label_at(b, 0, 0, head.c_str(), 18, 700, col::INK);
-        lv_obj_set_width(h, w);
-        dot_line(h);
-        *left = label_at(b, 0, 28, sub.c_str(), 13.5, 400, col::SEC);
-        lv_obj_t* hl = box(b, 0, 60, w, 70, 0xeef4fb, 10);
-        lv_obj_t* t = label(hl, tr("允许后，PC 可以启停加热、下发和中止程序。触屏照常显示读数，全部停止始终有效。"), 15, 400, col::INK);
-        lv_obj_set_width(t, w - 32);
-        lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
-        lv_obj_align(t, LV_ALIGN_LEFT_MID, 16, 0);
-        return 130;
-    };
-    ctl_dim_ = kit::Dialog::open(s);
-    lv_obj_add_event_cb(ctl_dim_, [](lv_event_t* e) {
-        App* a = static_cast<App*>(lv_event_get_user_data(e));
-        a->ctl_dim_ = nullptr;
-        a->ctl_left_ = nullptr;
-    }, LV_EVENT_DELETE, this);
 }
 
 void App::go(PageId p, int arg) {

@@ -32,6 +32,7 @@ struct UiPrefsExt {
     std::string keyboard = "num";      // num / full（点数值框弹哪种键盘）
     double gasWaitMaxMin = 60;         // 等待气路上限（几路程序抢气路时最多等多久）
     double retentionDays = 90;         // 运行记录保留天数
+    bool allowRemoteControl = false;   // 允许远程控制（GET /settings remote.allowRemoteControl；只能在触屏上改）
 };
 
 // ============================================================ 程序库（GET /library/programs、/library/templates）

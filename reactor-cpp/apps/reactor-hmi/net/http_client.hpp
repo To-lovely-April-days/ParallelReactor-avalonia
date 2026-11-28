@@ -82,7 +82,7 @@ struct HttpRequest {
 
 class HttpConn {
 public:
-    HttpConn(Endpoint ep, std::string token) : ep_(std::move(ep)), token_(std::move(token)) {}
+    explicit HttpConn(Endpoint ep) : ep_(std::move(ep)) {}
     ~HttpConn() { close(); }
     HttpConn(const HttpConn&) = delete;
     HttpConn& operator=(const HttpConn&) = delete;
@@ -94,12 +94,11 @@ public:
 private:
     bool once(const HttpRequest& r, HttpResponse& out, std::string* err, bool* got_bytes);
     Endpoint ep_;
-    std::string token_;
     int fd_ = -1;
     int64_t last_used_ = 0;
     std::string pending_;   // 上一条响应之后多出来的字节（正常不会有）
 };
 
-std::string build_request(const Endpoint& ep, const HttpRequest& r, const std::string& token, bool keep_alive = true);
+std::string build_request(const Endpoint& ep, const HttpRequest& r, bool keep_alive = true);
 
 }  // namespace reactor::hmi::net

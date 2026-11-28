@@ -101,8 +101,5 @@ void LoggingActions::regenerate_tls() { LOGA("regenerate_tls"); FWD(regenerate_t
 void LoggingActions::comm_test(const std::string& m) { LOGA("comm_test %s", m.c_str()); FWD(comm_test(m)); }
 void LoggingActions::comm_reconnect(const std::string& m) { LOGA("comm_reconnect %s", m.c_str()); FWD(comm_reconnect(m)); }
 void LoggingActions::quit_app() { LOGA("quit_app"); FWD(quit_app()); }
-void LoggingActions::control_grant(const std::string& id) { LOGA("control_grant %s", id.c_str()); FWD(control_grant(id)); }
-void LoggingActions::control_deny(const std::string& id) { LOGA("control_deny %s", id.c_str()); FWD(control_deny(id)); }
-void LoggingActions::control_take_back() { LOGA("control_take_back"); FWD(control_take_back()); }
 
 }  // namespace reactor::hmi::model

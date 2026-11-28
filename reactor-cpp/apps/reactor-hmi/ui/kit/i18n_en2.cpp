@@ -7,10 +7,10 @@ namespace reactor::hmi {
 
 const std::unordered_map<std::string, const char*>& en_table2() {
     static const std::unordered_map<std::string, const char*> t = {
-        // ---- 联调补的：PC 申请控制权 ----
-        {"PC 申请远程控制", "Remote control request"}, {"「%s」申请控制这台设备", "\"%s\" asks to control this instrument"},
-        {"令牌 %s", "token %s"}, {"%lld s 后自动拒绝", "auto-deny in %lld s"}, {"拒绝", "Deny"}, {"允许", "Allow"},
-        {"PC 控制中", "PC in control"},
+        // ---- 远程控制（HTLab Helm，2026-11-29）：顶栏标记、设置 → 网络的开关 ----
+        {"PC 控制中", "PC in control"}, {"%s 控制中", "%s in control"}, {"允许远程控制", "Allow remote control"},
+        {"关着时电脑只能看；打开后同一网络里的电脑可以启动、停止和改设定",
+         "Off: PCs can only watch. On: PCs on this network can start, stop and change settings"},
         // ---- 气路图：点气源阀 / 排空阀 ----
         {"气源阀和排空阀要先在主页右边打开「手动阀控」才能开关。", "Turn on Manual valves (right side of Home) before switching the gas source and vent valves."},
         {"点反应釜进入这一路 · 点阀门开关，要先打开手动阀控", "Tap a vessel to open its channel · tap a valve to switch it (Manual valves must be on)"},
@@ -19,12 +19,7 @@ const std::unordered_map<std::string, const char*>& en_table2() {
         {"同时停搅拌", "Also stop stirring"}, {"一台电机带全部釜：打开后 8 个釜都停转", "One motor drives all vessels: all 8 stop"},
         {"搅拌现在没有转", "Stirring is not running"},
         {"搅拌也停，不放空；停完可以正常重新开始。", "Stirring stops too, nothing is vented; you can start again right after."},
-        {"第 %d/%d 步 · %s · 已 %s", "Step %d/%d · %s · %s in"}, {"，", ", "}, {"程序已中止", "Program aborted"}, {"已结束", "Finished"}, {"PC 控制中 · %s", "PC in control · %s"}, {"%s 控制中 · %s", "%s in control · %s"}, {"收回控制权？", "Take back control?"},
-        {"不收回", "Keep"}, {"收回", "Take back"},
-        {"现在由 PC 控制。收回后 PC 只能看，不能再操作；设备照常运行。", "A PC is in control. After taking back, the PC can only watch; the instrument keeps running."},
-        {"现在由「%s」控制。收回后 PC 只能看，不能再操作；设备照常运行。", "\"%s\" is in control. After taking back, the PC can only watch; the instrument keeps running."},
-        {"允许后，PC 可以启停加热、下发和中止程序。触屏照常显示读数，全部停止始终有效。",
-         "If allowed, the PC can start/stop heating and send or abort programs. This screen keeps showing readings and Stop all always works."},
+        {"第 %d/%d 步 · %s · 已 %s", "Step %d/%d · %s · %s in"}, {"，", ", "}, {"程序已中止", "Program aborted"}, {"已结束", "Finished"},
         // ---- 程序暂停 / 继续（2026-11-29）----
         {"暂停程序？", "Pause program?"}, {"不暂停", "Don't pause"}, {"暂停", "Pause"}, {"暂停…", "Pause…"},
         {"继续 (暂停后)", "Resume"}, {"已暂停", "Paused"}, {"暂停后，", "While paused, "},
@@ -338,8 +333,8 @@ const std::unordered_map<std::string, const char*>& en_table2() {
         {"重新生成后，所有 PC 端都要重新核对指纹才能连接。已经连着的 PC 不会断开，下次连接时会提示指纹变了。",
          "After this, every PC must check the fingerprint again before it can connect. PCs already connected stay connected; they will see the changed fingerprint next time."},
         {"重新生成", "Create new"}, {"证书已重新生成 · PC 端要重新核对指纹", "New certificate created · PCs must check the fingerprint again"},
-        {"PC 连接没有加密（api.json 里 \"tls\": false）：令牌和数据都是明文传输，只给还不支持加密的老版本 PC 端临时用。",
-         "The PC connection is not encrypted (\"tls\": false in api.json): tokens and data travel in plain text. Only for old PC software that cannot encrypt yet."},
+        {"PC 连接没有加密（api.json 里 \"tls\": false）：数据明文传输，只给还不支持加密的老版本 PC 端临时用。",
+         "The PC connection is not encrypted (\"tls\": false in api.json): data travels in plain text. Only for old PC software that cannot encrypt yet."},
         {"4 路独立 RS485 · Modbus RTU", "4 separate RS485 buses · Modbus RTU"}, {"%d 个在线 · %d 个离线", "%d online · %d offline"},
         {"在线", "Online"}, {"离线 %s", "Offline %s"}, {"累计 %lld 次 · 失败 %lld · 最近 %s", "%lld polls · %lld failed · last %s"},
         {"连续 %d 次通讯失败 · 最近 %s", "%d failures in a row · last %s"}, {"测试连接", "Test"}, {"已发出测试", "Test sent"},

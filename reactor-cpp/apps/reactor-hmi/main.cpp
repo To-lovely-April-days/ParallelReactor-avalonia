@@ -14,8 +14,8 @@
 //   --shot out.bmp       （无屏）写出的图片
 //   --shots DIR          （无屏）把所有页面各截一张，写到 DIR/<页面名>.bmp
 //   --server ADDR        后台地址：unix:/run/reactord/hmi.sock（默认，也可用环境变量 REACTOR_HMI_SERVER）
-//                        或 tcp://127.0.0.1:8080（开发机连 PC 入口，要配 --token）
-//   --token T            TCP 入口的 Bearer 令牌（也可用环境变量 REACTOR_TOKEN）；Unix 入口不用
+//                        或 tcp://127.0.0.1:8080（开发机连 PC 入口：和电脑一样，只能看，除非触屏打开了「允许远程控制」；
+//                        要 api.json 里 "tls": false，界面不会 TLS）
 //   --sim                不连后台，用模拟数据源（预览截图用这个：make -C tools/preview shots 会带上）
 //   --wait-ms N          （无屏 + 连后台）截图前最多等多久连上、取完数据，默认 3000
 //   --touch SCRIPT       （无屏）打开页面后模拟手指，再截图。逗号分隔的动作：
@@ -106,8 +106,8 @@ const std::vector<std::string>& page_names() {
         "rec-list", "rec-abort", "rec-export", "rec-files", "rec-range-export",
         "set-general", "set-params", "set-pid", "set-calib", "set-channels", "set-net", "set-net-pw", "set-comm", "set-data",
         "set-user", "set-about", "set-quit",
-        // 联调补的
-        "ctl-request",
+        // 远程控制（HTLab Helm，2026-11-29）：顶栏「… 控制中」
+        "main-remote",
         // 程序暂停 / 继续（2026-11-29）
         "prog-paused", "pause-ask", "chan-quick-paused", "main-paused"};
     return v;
@@ -115,7 +115,7 @@ const std::vector<std::string>& page_names() {
 
 struct Options {
     bool sim = false;
-    std::string server, token;
+    std::string server;
     int wait_ms = 3000;
     std::string touch;   // 无屏：截图前模拟的触摸（见文件头 --touch）
 };
@@ -315,9 +315,9 @@ void setup_page_net(Session& s, const std::string& name) {
     } else if (name == "rec-range-export") { app.go(PageId::Records, 1); records_open_range_export(app); }
     else if (name == "set-net-pw") { app.go(PageId::Settings, 5); settings_open_wifi_password(app, "Lab-2.4G"); }
     else if (name == "set-quit") { app.go(PageId::Settings, 0); settings_confirm_quit(app); }
-    else if (name == "ctl-request") {
-        app.go(PageId::Home, 0);  // 有待处理的申请时弹窗自己出来（App::update_control_request）
-        if (!m.controlPending) note("后台没有待处理的控制申请");
+    else if (name == "main-remote") {
+        app.go(PageId::Home, 0);  // 顶栏按快照 remote.controller 自己挂「… 控制中」
+        if (!m.snap.remote.controller) note("后台现在没有电脑在操作（60 s 内没有被接受的写命令）");
     } else if (name == "prog-paused" || name == "pause-ask" || name == "chan-quick-paused" || name == "main-paused") {
         // 联调：只看后台现在的样子（不替你暂停）；找一路暂停中的，没有就退回在跑的
         int pch = first([&](int k) { return model::program_paused(m.ch(k).program ? &*m.ch(k).program : nullptr); });
@@ -435,7 +435,7 @@ void setup_page(Session& s, const std::string& name) {
     else if (name == "set-user") app.go(PageId::Settings, 8);
     else if (name == "set-about") app.go(PageId::Settings, 9);
     else if (name == "set-quit") { app.go(PageId::Settings, 0); settings_confirm_quit(app); }
-    else if (name == "ctl-request") { app.go(PageId::Home, 0); s.sim->inject_control_request(); refresh(); }
+    else if (name == "main-remote") { s.sim->inject_remote_controller(); refresh(); app.go(PageId::Home, 0); }
     else if (name == "prog-paused") { s.act->pause_program(3); refresh(); app.go(PageId::Program, 3); }
     else if (name == "pause-ask") { app.go(PageId::Program, 3); app.pause_confirm(3); }
     else if (name == "chan-quick-paused") { s.act->pause_program(3); refresh(); app.go(PageId::Home, 0); app.open_quick(3); }
@@ -459,7 +459,7 @@ std::unique_ptr<Session> new_session(int W, int H, const Options& o) {
             std::fprintf(stderr, "%s\n", err.c_str());
             std::exit(2);
         }
-        s->net = std::make_unique<net::NetBackend>(ep, o.token, s->mailbox, s->ui);
+        s->net = std::make_unique<net::NetBackend>(ep, s->mailbox, s->ui);
         s->act = &s->net->actions();
         s->net->start();
     }
@@ -494,9 +494,7 @@ int main(int argc, char** argv) {
     std::string fonts, shot = "reactor-hmi.bmp", page = "main-f1", shots_dir, lang_arg = "zh";
     Options opt;
     const char* env_srv = std::getenv("REACTOR_HMI_SERVER");
-    const char* env_tok = std::getenv("REACTOR_TOKEN");
     opt.server = env_srv && *env_srv ? env_srv : "unix:/run/reactord/hmi.sock";
-    opt.token = env_tok ? env_tok : "";
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -511,13 +509,12 @@ int main(int argc, char** argv) {
         else if (a == "--lang") lang_arg = next();
         else if (a == "--sim") opt.sim = true;
         else if (a == "--server") opt.server = next();
-        else if (a == "--token") opt.token = next();
         else if (a == "--wait-ms") opt.wait_ms = std::atoi(next().c_str());
         else if (a == "--touch") opt.touch = next();
         else if (a == "--selftest-net") return net::selftest_main();
         else if (a == "--fake-serve") { std::string pth = next(); return net::fake_serve_main(pth, i + 1 < argc ? std::atoi(argv[i + 1]) : 0); }
         else if (a == "--help" || a == "-h") {
-            std::printf("reactor-hmi [--sim | --server unix:/run/reactord/hmi.sock | --server tcp://H:P --token T] [--selftest-net]\n"
+            std::printf("reactor-hmi [--sim | --server unix:/run/reactord/hmi.sock | --server tcp://H:P] [--selftest-net]\n"
                         "            [--width W] [--height H] [--fonts DIR] [--lang zh|en] [--page NAME] [--shot F.bmp] [--shots DIR] [--wait-ms N]\n页面：");
             for (auto& n : page_names()) std::printf(" %s", n.c_str());
             std::printf("\n");
