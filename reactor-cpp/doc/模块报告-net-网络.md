@@ -1,5 +1,10 @@
 # 模块报告 · net（通用 HTTP/1.1 + WebSocket 服务器与安全管道）
 
+> **2026-11-29 更新（helm-remote-control）**：TCP 入口不再鉴权——`TokenTable` / `Role` / estop 位 / `FailureLimiter` / `CidrMatcher`（网段白名单）
+> 和令牌吊销都已删除，网关只做前缀检查、身份 = `remote`、按对端地址限流（`heartbeat` 分区也删了）；`PeerInfo.secure` 标出 TLS 连接。
+> 写命令能不能执行由 api 层按触屏「允许远程控制」开关判定（`403 REMOTE_CONTROL_OFF`），见 `doc/接口契约-新增.md` §3.20。下文涉及令牌 / 白名单 / 角色的段落是 2026-11-26 的原始记录。
+
+
 命名空间 `reactor::net`。零依赖（标准库 + POSIX + nlohmann/json），macOS clang 下 `-Wall -Wextra -Wpedantic` 无警告，ThreadSanitizer / AddressSanitizer 下测试全绿。
 **没有领域端点**：这里只提供服务器、路由、鉴权、白名单、限流、幂等表、WS 传输和背压，`api/` 往里挂路由。
 

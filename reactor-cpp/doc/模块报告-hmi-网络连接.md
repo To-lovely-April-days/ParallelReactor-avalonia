@@ -17,7 +17,7 @@ tools/preview/out/reactor-hmi-shot --server unix:/tmp/f.sock --page rec-list --s
 |---|---|
 | （默认） | 连 `unix:/run/reactord/hmi.sock`；环境变量 `REACTOR_HMI_SERVER` 可改 |
 | `--server ADDR` | `unix:/路径`、`/路径` 或 `tcp://127.0.0.1:8080`（开发机连 PC 入口） |
-| `--token T` | TCP 入口的 Bearer 令牌（或 `REACTOR_TOKEN`）；Unix 入口不用 |
+| ~~`--token T`~~ | 2026-11-29 删除（后台不鉴权了）。用 `tcp://` 连后台时触屏也算一台远程电脑：只能看，除非触屏「允许远程控制」开着；且 TCP 入口要 `"tls": false`（触屏客户端不会 TLS） |
 | `--sim` | 不连后台，用模拟数据源（原来的行为） |
 | `--wait-ms N` | 无屏 + 连后台时，截图前最多等多久连上（默认 3000） |
 | `--selftest-net` | 自检后退出，返回 0 = 全过 |
@@ -95,7 +95,7 @@ net/
 - 单元：SHA-1（abc / 空 / 100 万个 a）、base64（RFC 4648）、WS accept（RFC 6455 示例）、uuid4、ISO 时间（7 位小数、带时区、输出）、URL 编码；
   HTTP 解析（chunked 逐字节喂 + 扩展 + 尾部头、100 Continue、流水线第二条、204、读到断开、正文不完整、垃圾）；地址解析；
   WS（分片中间夹 Ping、70000 字节 127 长度、中文、关闭码、掩码帧 126 长度、服务端发掩码帧 / 控制帧 > 125 / 多余续帧 = 协议错误）。
-- HttpConn 对假服务器：chunked 5000 字节、keep-alive 复用同一连接、Bearer 头、读到断开、对端关后自动重连、**服务端重启后旧连接失效 → 重发成功**、POST 的 Content-Length、连不上的错误。
+- HttpConn 对假服务器：chunked 5000 字节、keep-alive 复用同一连接、不带 Authorization 头（2026-11-29 前测的是 Bearer 头）、读到断开、对端关后自动重连、**服务端重启后旧连接失效 → 重发成功**、POST 的 Content-Length、连不上的错误。
 - NetBackend 对假服务器：开始 `connected=false` 且 8 路占位；首次订阅（含 progress、不带 resume）；遥测**分 3 片中间夹 Ping** 进 Model；服务端 Ping → Pong；通道扩展、idle = 停用、bootAt；progress（步骤名、目标「80 °C」、约剩、计划压力 psi→MPa、自整定进度）；一级报警（量值 MPa、已经做了）；事件；设置扩展；schema（chunked）；程序库 MPa→psi；开机事件和实时事件合并去重；趋势（读到断开的响应、null→NaN、MPa）；运行记录 + 详情 + 中止信息；每日文件分组。
 - 15 个动作打到的方法、路径、正文、`Idempotency-Key`（36 位）；`PATCH` 冲突后取新 revision 只重发一次、三项最后都成功；失败文案原样回到 `on_result`；成功的 warnings 也回来。
 - 断线 → `connected=false` → 自动重连 → 重订阅带 `resumeAfterEventSeq=10, seqEpoch=1` → 第一帧遥测 `connected=true`；`gap` → `GET /events?afterSeq=10` + `GET /snapshot` → 补到 12 → `subscribe` resume 12；服务端发掩码帧 → 断开重连；后台整个停掉 → 盖层写「连不上：No such file or directory」→ 后台重新起来自动连上。
