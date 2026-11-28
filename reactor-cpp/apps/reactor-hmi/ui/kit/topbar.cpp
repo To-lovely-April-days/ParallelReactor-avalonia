@@ -138,13 +138,16 @@ std::string TopBar::fit_remote_text(int avail) const {
     size_t dot = n.find(" · ");
     if (dot != std::string::npos && dot + 4 < n.size()) n = n.substr(dot + std::string(" · ").size());
     if (text_width(make(n).c_str(), f) <= avail) return make(n);
-    // 按 UTF-8 字符从尾巴上一个个去掉，补「…」
+    // 按 UTF-8 字符从尾巴上一个个去掉，补「…」；连两个字都留不下（模拟模式的标签占了位置）就退回「PC 控制中」
     while (!n.empty()) {
         size_t k = n.size() - 1;
         while (k > 0 && (static_cast<unsigned char>(n[k]) & 0xC0) == 0x80) --k;
         n.erase(k);
         if (n.empty() || text_width(make(n + "…").c_str(), f) <= avail) break;
     }
+    size_t chars = 0;
+    for (unsigned char c : n) chars += (c & 0xC0) != 0x80;
+    if (chars < 2) return tr("PC 控制中");
     return make(n + "…");
 }
 
