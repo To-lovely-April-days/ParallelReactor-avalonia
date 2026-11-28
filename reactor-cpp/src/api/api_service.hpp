@@ -1,18 +1,20 @@
 // 接口层：/api/v1 下全部 HTTP 端点 + WebSocket 中枢。设计文档 §5；C#: Api/Endpoints*.cs、Api/WsHub.cs、Api/ControlService.cs、
 // Api/CommandResults.cs、Api/Hmi/ControlBridge.cs。
 //
-// 两个入口共用一套路由（net::Server）：TCP（PC：令牌 + 白名单）和 Unix socket（本机触屏：身份 = 本地，admin）。
+// 两个入口共用一套路由（net::Server）：TCP（PC：不鉴权、TLS 加密，2026-11-29）和 Unix socket（本机触屏：身份 = 本地）。
+// TCP 上任何电脑都能读；写命令只在触屏「允许远程控制」开着时执行，关着一律 403 REMOTE_CONTROL_OFF（cmd/cmd_remote.hpp）。
 // local_only 的路由只在 Unix 上存在，TCP 上是统一 404「没有这个端点」（方法不对也是 404，同 C# MapFallback）。
 //
 // 写命令公共管线（顺序固定，C# Endpoints.Write.cs CommandAsync）：
-//   角色 → 正文 JSON → 幂等 → 动作类别（Control 须租约）→ 参数 → 执行（投递控制线程）→ 结果映射 → 审计 op.<action> → WS opEvent → 幂等完成。
+//   远程控制开关（TCP）→ 正文 JSON → 幂等 → 参数 → 执行（投递控制线程）→ 结果映射 → 审计 op.<action> → WS opEvent → 幂等完成
+//   → 2xx 时记下「PC 控制中」标记（来源 = X-Client-Name + 对端地址）。
 //   2 s 内硬件尾部没回来 → 202 + HW_UNCONFIRMED，最终结果再记 op.<action>.result 并推第二条 opEvent（同 opId）。
 //
 // 组装顺序（apps/reactord）：ControlCore → Automation → ApiService(构造：注册 ModeHooks / 程序进度回调) → core.start()
-//   → net::Server → register_routes(srv.router()) → attach(&srv) → start() → srv.start() … stop_ticker() → srv.stop() → stop() → core.shutdown()。
+//   → net::Server → register_routes(srv.router()) → attach(&srv) → start() → srv.start() … srv.stop() → stop() → core.shutdown()。
 //
 // 线程：register_routes / attach / start / stop 在启动线程；处理器在 net 的工作线程上跑（可阻塞等控制线程结果，最多约 12 s）；
-// 命令本身在控制线程上执行；WS 推送由一个中枢线程扇出；租约计时一个 1 s 线程。
+// 命令本身在控制线程上执行；WS 推送由一个中枢线程扇出。
 #pragma once
 #include <atomic>
 #include <condition_variable>
@@ -26,9 +28,8 @@
 #include <thread>
 #include <vector>
 
-#include "cmd/cmd_arbiter.hpp"
 #include "cmd/cmd_commands.hpp"
-#include "cmd/cmd_lease.hpp"
+#include "cmd/cmd_remote.hpp"
 #include "ctl/ctl_automation.hpp"
 #include "ctl/ctl_core.hpp"
 #include "ctl/ctl_hooks.hpp"
@@ -52,7 +53,7 @@ constexpr const char* kModel = "ParallelReactor-8";
 constexpr const char* kDaemonVersion = "0.3.0";
 
 struct ApiDeps {
-    net::ApiConfig cfg;                          // api.json（onRemoteLost / 超时 / autoGrant / maxClients / serial）
+    net::ApiConfig cfg;                          // api.json（maxClients / serial / tls 等）
     ctl::ControlCore* core = nullptr;            // 必填
     ctl::Automation* automation = nullptr;       // 必填
     store::DataLogger* logger = nullptr;         // 审计事件（可空：审计 seq 为 0）
@@ -61,13 +62,12 @@ struct ApiDeps {
     store::ProgramLibrary* library = nullptr;    // 可空（/library/* 回 503）
     hw::Hardware* hw = nullptr;                  // /device、搅拌驱动器参数（可空）
     std::string data_dir;                        // /files、/leak-tests、/sessions
-    std::function<int64_t()> mono_ms;            // 缺省 reactor::mono_ms（租约计时）
-    std::function<int64_t()> wall_ms;            // 缺省 reactor::wall_ms
+    std::function<int64_t()> mono_ms;            // 缺省 reactor::mono_ms
+    std::function<int64_t()> wall_ms;            // 缺省 reactor::wall_ms（「PC 控制中」60 s 也按它算）
     std::string usb_root = "/media";             // GET /usb 扫描的挂载点根目录
     std::string config_dir;                      // GET /storage 显示 settings.json 路径
     std::vector<std::string> nmcli = {"nmcli"};  // NetworkManager 命令（测试可换成假脚本）
     std::function<void()> request_exit;          // POST /system/restart：让主循环退出（systemd Restart=always 再拉起）
-    bool lease_ticker = true;                    // 起 1 s 租约计时线程（测试可关掉、手动 tick）
     core::PressureUnit unit = core::PressureUnit::MPa;
     // TCP 入口的证书仓库（和 ServerOptions::tls 是同一个）。空 = 没开加密（api.json "tls": false 或接口未启用）
     std::shared_ptr<net::TlsCertStore> tls;
@@ -78,9 +78,7 @@ struct WriteSpec {
     std::string action;                    // 事件 kind = op.<action>
     cmd::ActionClass cls = cmd::ActionClass::Control;
     bool idem_required = false;
-    net::Role role = net::Role::Operator;
-    bool estop = false;                    // /estop：只看 estop 位
-    bool inline_exec = false;              // 不进控制线程（租约状态机是线程安全的纯逻辑）
+    bool inline_exec = false;              // 不进控制线程（线程安全的纯逻辑）
     bool redact_body = false;              // 正文不进审计（WiFi 密码）
 };
 
@@ -104,19 +102,23 @@ public:
 
     void register_routes(net::Router& r);
     void attach(net::Server* srv);
-    void start();          // 订阅快照 / 事件 / 报警，起中枢线程与租约计时
-    void stop_ticker();    // 先停租约计时（退出前不要再判宽限期满）
+    void start();          // 订阅快照 / 事件 / 报警，起中枢线程
     void stop();           // 退订、停中枢线程（服务器 stop 之后调）
 
     // ModeHooks（快照 mode）：控制线程调用
     ojson mode() const override;
 
-    cmd::ControlLease& lease() { return lease_; }
-    cmd::ControlArbiter& arbiter() { return arbiter_; }
+    cmd::RemoteControl& remote() { return remote_; }
     cmd::Commands& commands() { return commands_; }
     net::IdempotencyStore& idempotency() { return idem_; }
     const std::string& boot_id() const { return boot_id_; }
-    void tick_lease() { lease_.tick(now_mono()); }
+
+    // 快照 / hello 里的 remote 对象（任意线程）：
+    // {allowed, controller: {name, address, lastWriteAt} | null, clients: [{name, address, connectedAt, secure}]}
+    ojson remote_json();
+    // 请求自报的客户端名：X-Client-Name 头（百分号编码的 UTF-8，也收 ASCII 原文），没有再看查询参数 ?client=；
+    // 解码 + 清洗（去控制字符、截到 64 字符）。没报 = 空串
+    static std::string client_name_of(const net::Request& q);
 
     // ---- 接口契约新增：快照 / 报警扩展、修订号（任意线程） ----
     ojson augment_frame(const ctl::Snapshot& s);
@@ -144,16 +146,12 @@ private:
     int64_t audit(const std::string& level, const std::string& title, const std::string& detail, const std::string& source,
                   const std::optional<std::string>& client, const std::optional<std::string>& op_id, const std::string& kind);
     void audit_plain(const std::string& level, const std::string& title, const std::string& detail);
-    void on_lease_event(const cmd::LeaseEvent& e);
 
     // 在控制线程上跑一个只读 / 计算任务并等结果（最多 timeout_ms；控制线程没在跑返回 nullopt）
     template <class T>
     std::optional<T> on_control(std::function<T()> fn, int64_t timeout_ms = 5000);
 
     // ---- JSON 构造 ----
-    ojson control_state_json();
-    ojson request_result_json(const cmd::RequestOutcome& r);
-    ojson request_status_json(const cmd::RequestStatus& s);
     ojson hello_json();
     ojson device_json();
     ojson settings_json(const store::SettingsState& st) const;
@@ -169,8 +167,7 @@ private:
     int ws_replay(const net::WsSessionPtr& s, int64_t after);
 
     ApiDeps d_;
-    cmd::ControlArbiter arbiter_;
-    cmd::ControlLease lease_;
+    cmd::RemoteControl remote_;
     cmd::Commands commands_;
     net::IdempotencyStore idem_;
     net::Server* srv_ = nullptr;
@@ -197,10 +194,7 @@ private:
     std::thread hub_thread_;
     std::atomic<int> ws_count_{0};
 
-    std::thread ticker_;
-    std::atomic<bool> ticker_stop_{false};
-    std::mutex ticker_mu_;
-    std::condition_variable ticker_cv_;
+    net::KeyedThrottle off_audit_{60 * 1000};   // REMOTE_CONTROL_OFF 的审计：同一地址每分钟一条（防刷满事件记录）
 
     // —— 接口契约新增的状态 ——
     void on_frame(const ctl::Snapshot& s);       // 中枢线程：修订号、趋势环、泄漏采样、运行记录、progress

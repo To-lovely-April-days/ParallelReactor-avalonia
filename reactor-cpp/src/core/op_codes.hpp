@@ -10,17 +10,17 @@ namespace reactor::core {
 namespace op_codes {
 inline constexpr const char* kOk = "OK";
 inline constexpr const char* kBadRequest = "BAD_REQUEST";
-inline constexpr const char* kUnauthorized = "UNAUTHORIZED";
-inline constexpr const char* kForbiddenRole = "FORBIDDEN_ROLE";
+inline constexpr const char* kUnauthorized = "UNAUTHORIZED";      // 不再产生（2026-11-29 起没有令牌）；码表留着兼容
+inline constexpr const char* kForbiddenRole = "FORBIDDEN_ROLE";   // 同上（没有角色）
 inline constexpr const char* kIpNotAllowed = "IP_NOT_ALLOWED";
 inline constexpr const char* kNotExposed = "NOT_EXPOSED";
 inline constexpr const char* kSessionNotOwner = "SESSION_NOT_OWNER";
 inline constexpr const char* kNotFound = "NOT_FOUND";
 inline constexpr const char* kChannelNotFound = "CHANNEL_NOT_FOUND";
-inline constexpr const char* kModeLocal = "MODE_LOCAL";
-inline constexpr const char* kNotControlHolder = "NOT_CONTROL_HOLDER";
-inline constexpr const char* kControlLeaseExpired = "CONTROL_LEASE_EXPIRED";
-inline constexpr const char* kControlRequestPending = "CONTROL_REQUEST_PENDING";
+// 2026-11-29：TCP 上的写命令在触屏「允许远程控制」关着时一律 403 拒绝（取代 MODE_LOCAL / NOT_CONTROL_HOLDER /
+// CONTROL_LEASE_EXPIRED / CONTROL_REQUEST_PENDING / MODE_REMOTE 这一整套控制租约码，它们不再产生）
+inline constexpr const char* kRemoteControlOff = "REMOTE_CONTROL_OFF";
+inline constexpr const char* kGone = "GONE";   // 410：已退役的端点（/control/*）
 inline constexpr const char* kChannelNotInstalled = "CHANNEL_NOT_INSTALLED";
 inline constexpr const char* kEstopActive = "ESTOP_ACTIVE";
 inline constexpr const char* kGasBusy = "GAS_BUSY";
@@ -59,7 +59,6 @@ inline constexpr const char* kStarting = "STARTING";
 inline constexpr const char* kUiThreadTimeout = "UI_THREAD_TIMEOUT";
 inline constexpr const char* kOutcomeUnknown = "OUTCOME_UNKNOWN";
 inline constexpr const char* kInternal = "INTERNAL";
-inline constexpr const char* kModeRemote = "MODE_REMOTE";  // 只在本机使用
 inline constexpr const char* kValveBusy = "VALVE_BUSY";    // 只在本机使用
 }  // namespace op_codes
 

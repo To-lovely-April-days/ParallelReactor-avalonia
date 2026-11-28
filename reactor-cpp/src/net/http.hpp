@@ -46,6 +46,7 @@ struct PeerInfo {
     std::optional<IpAddr> ip;   // TCP：已规范化（v4-mapped → v4）；Unix：无
     std::string ip_text;        // TCP："192.168.1.5" / "fd00::1"；Unix："local"
     uint16_t port = 0;
+    bool secure = false;        // TCP 且走 TLS（HTTPS / WSS）
     int64_t uid = -1;           // Unix：对端进程的 uid / pid（Linux SO_PEERCRED；macOS getpeereid + LOCAL_PEERPID）
     int64_t pid = -1;
     int64_t gid = -1;
@@ -66,7 +67,7 @@ struct Request {
     // 由服务器填写
     std::unordered_map<std::string, std::string> params;   // 路由参数 {id}（已解码）
     PeerInfo peer;
-    AuthContext auth;          // 已通过网关的身份（no_auth 路由上为 denied 或 local）
+    AuthContext auth;          // 已通过网关的身份：local（Unix）或 remote（TCP，不鉴权）
     RateClass rate_class = RateClass::None;   // 实际生效的限流分区
     uint64_t conn_id = 0;
     int64_t received_mono_ms = 0;

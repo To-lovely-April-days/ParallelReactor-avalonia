@@ -93,6 +93,7 @@ public:
     // 主动关闭：丢弃未发的消息，发关闭帧（任意线程）
     void close(uint16_t code = 1000, const std::string& reason = "");
     bool is_open() const;
+    bool ready() const { return broadcast_ready_.load(); }   // on_open 已返回（user 已设好，可以安全读）
     std::string close_reason() const;   // 断开原因（中文，给审计用）
 
     int64_t dropped_telemetry() const { return dropped_.load(); }
@@ -149,7 +150,7 @@ public:
     int tcp_port() const;                 // 实际监听端口（未监听为 0）
     ApiStats& stats();
     Gate& gate();
-    // 热替换令牌 / 白名单 / 限流 / WS 上限；已吊销令牌的 WS 连接以 1008 断开（C# 设计稿 §4.2「吊销」）
+    // 热替换写限流 / WS 上限
     void update_config(const ApiConfig& cfg);
 
     // 广播：同一份消息投给所有已就绪（on_open 已返回）的连接；filter 返回 false 的跳过。返回投递数。任意线程。

@@ -8,16 +8,6 @@
 
 namespace reactor::net {
 
-// 一枚预共享令牌：只存 SHA-256，不存明文。
-struct ApiToken {
-    std::string name;
-    std::string sha256;          // 64 位十六进制，大小写不限
-    std::string role = "viewer"; // viewer / operator / admin（读入时已 trim + 小写；空 → viewer）
-    // 独立急停权限位：nullopt = 按角色默认（operator / admin 有、viewer 无）；显式 false 收回。
-    // 新后端已删急停，但 PC 端仍会调 /estop（设计文档 §5.3），所以照旧解析、照旧用于「停止类」权限判定。
-    std::optional<bool> estop;
-};
-
 struct ApiConfig {
     bool enabled = false;
     std::string bind = "0.0.0.0";
@@ -27,13 +17,9 @@ struct ApiConfig {
     bool tls = true;
     int https_port = 0;                   // 旧字段：只读入，不用（加密就开在 httpPort 上）
     std::optional<std::string> cert_path; // 同上（证书由设备自己生成，见 net/tls.hpp）
-    std::vector<std::string> allowed_cidrs;  // 空 = 只允许回环
-    std::vector<ApiToken> tokens;
-    int heartbeat_timeout_sec = 10;
-    int lease_grace_sec = 60;
-    std::string on_remote_lost = "keep";  // keep / stopHeat / estop
-    bool auto_grant_remote = false;
-    int control_request_timeout_sec = 60;
+    // 2026-11-29 起没有 tokens / allowedCidrs / heartbeatTimeoutSec / leaseGraceSec / onRemoteLost / autoGrantRemote /
+    // controlRequestTimeoutSec：TCP 上任何电脑都能连、都能读；写命令只看触屏的「允许远程控制」开关（设置，不在本文件里）。
+    // 旧文件里还有这些键时照常读入其余字段，并在 warnings 里提醒删掉。
     int write_rate_limit_per_sec = 10;
     int max_clients = 4;
     std::optional<std::string> serial;
@@ -50,7 +36,7 @@ struct ApiConfig {
 ApiConfig load_api_config(const std::string& path, std::string* error);
 // 从 JSON 文本解析（测试和 load 共用）；source_name 只用于错误文字
 ApiConfig parse_api_config(const std::string& text, const std::string& source_name, std::string* error);
-// 叠加环境变量：PR_API=1/true → enabled；0/false → 关；PR_API_PORT=n → http_port；PR_API_AUTOGRANT=1/true → auto_grant_remote
+// 叠加环境变量：PR_API=1/true → enabled；0/false → 关；PR_API_PORT=n → http_port
 void apply_api_env(ApiConfig& cfg, const std::function<const char*(const char*)>& getenv_fn);
 
 }  // namespace reactor::net

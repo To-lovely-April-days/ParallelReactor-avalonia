@@ -77,6 +77,10 @@ struct AppSettings {
     std::string ui_keyboard = "num";        // num / full
     bool ui_preflight_checklist = true;
     double storage_retention_days = 90;     // 7..3650：运行记录 / 每日文件保留天数
+    // 允许远程控制（2026-11-29，决定记录：不鉴权、只加密，控制权由触屏这一个开关决定）：
+    // false = TCP 上的电脑只能读，所有写命令 403 REMOTE_CONTROL_OFF；true = 同一网络里的任何电脑都能写。
+    // 带压氢气设备，缺省关。只能在触屏（Unix 入口的 PATCH /settings）上改，TCP 上永远改不了。
+    bool allow_remote_control = false;
 };
 
 struct Pid {

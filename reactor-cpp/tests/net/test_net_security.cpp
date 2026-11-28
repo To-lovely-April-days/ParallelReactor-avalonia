@@ -1,5 +1,6 @@
-// 鉴权 / 白名单 / 配置 / 限流 / 幂等 的单元测试。逐条翻译自 C# tests/ParallelReactor.Tests 的
-// TokenAuthTests、CidrTests、ApiConfigTests、IdempotencyStoreTests（输入和期望照抄），再加 C++ 版特有的几条。
+// 身份 / 地址解析 / 配置 / 限流 / 幂等 的单元测试。原本逐条翻译自 C# tests/ParallelReactor.Tests 的
+// TokenAuthTests、CidrTests、ApiConfigTests、IdempotencyStoreTests；2026-11-29 起没有令牌和网段白名单，相应用例已删，
+// 改测「旧字段被忽略并提醒」。
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -26,15 +27,6 @@
 using namespace reactor::net;
 
 namespace {
-ApiToken tok(const std::string& name, const std::string& sha, const std::string& role = "viewer",
-             std::optional<bool> estop = std::nullopt) {
-    ApiToken t;
-    t.name = name;
-    t.sha256 = sha;
-    t.role = role;
-    t.estop = estop;
-    return t;
-}
 std::string upper(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
@@ -44,66 +36,23 @@ std::string tmpdir() {
     char* d = mkdtemp(tmpl);
     return d ? std::string(d) : std::string("/tmp");
 }
-bool allowed(const CidrMatcher& m, const char* ip) { return m.is_allowed(parse_ip(ip)); }
 }  // namespace
 
-// ———————— TokenAuthTests ————————
+// ———————— 身份 ————————
 
 TEST(net_auth, hash_is_lowercase_sha256_hex) {
     CHECK_EQ(sha256_hex("devtoken"), std::string("9428e07c68054de014032f21e0716501aa937714fd31033caf589e66b276e53b"));
     CHECK_EQ(sha256_hex("").size(), size_t(64));
 }
 
-TEST(net_auth, matches_lower_and_upper_hex) {
-    TokenTable t({tok("pc", upper(sha256_hex("secret")), "operator")});
-    auto r = t.authenticate_header("Bearer secret");
-    CHECK(r.ok);
-    CHECK_EQ(r.name, std::string("pc"));
-    CHECK(r.role == Role::Operator);
-    CHECK(r.estop);   // operator 默认带急停权限
-}
-
-TEST(net_auth, rejects_missing_or_garbled) {
-    TokenTable t({tok("pc", sha256_hex("secret"))});
-    const char* bad[] = {"", "Bearer", "Bearer ", "Basic c2VjcmV0", "secret", "Bearer wrong"};
-    for (auto h : bad) CHECK(!t.authenticate_header(h).ok);
-}
-
-TEST(net_auth, scheme_case_insensitive_and_trims) {
-    TokenTable t({tok("pc", sha256_hex("secret"))});
-    CHECK(t.authenticate_header("bearer   secret  ").ok);
-}
-
-TEST(net_auth, viewer_estop_flag) {
-    TokenTable t({tok("watch", sha256_hex("w"), "viewer", false), tok("watch-estop", sha256_hex("e"), "viewer", true)});
-    CHECK(!t.authenticate_token("w").estop);
-    CHECK(t.authenticate_token("e").estop);
-    TokenTable t2({tok("op-noestop", sha256_hex("n"), "operator", false), tok("op-default", sha256_hex("d"), "operator")});
-    CHECK(!t2.authenticate_token("n").estop);
-    CHECK(t2.authenticate_token("d").estop);
-    CHECK_EQ(t.authenticate_token("e").name, std::string("watch-estop"));
-}
-
-TEST(net_auth, bad_hash_entries_skipped) {
-    TokenTable t({tok("broken", "abc"), tok("ok", sha256_hex("t"))});
-    CHECK(!t.authenticate_token("abc").ok);
-    CHECK_EQ(t.authenticate_token("t").name, std::string("ok"));
-}
-
-TEST(net_auth, roles_rank) {
-    AuthContext a;
-    a.ok = true;
-    a.role = Role::Admin;
-    CHECK(a.has_role(Role::Operator));
-    a.role = Role::Viewer;
-    CHECK(a.has_role(Role::Viewer));
-    CHECK(!a.has_role(Role::Operator));
-    CHECK(!AuthContext::denied().has_role(Role::Viewer));
-    CHECK(parse_role("root") == Role::Viewer);
-    CHECK(parse_role(" ADMIN ") == Role::Admin);
+TEST(net_auth, local_and_remote_identity) {
     auto l = AuthContext::local_identity();
-    CHECK(l.ok && l.local && l.estop && l.role == Role::Admin);
+    CHECK(l.ok && l.local);
     CHECK_EQ(l.name, std::string("local"));
+    auto r = AuthContext::remote_identity();
+    CHECK(r.ok && !r.local);
+    CHECK_EQ(r.name, std::string("remote"));
+    CHECK(!AuthContext::denied().ok);
 }
 
 TEST(net_auth, keyed_throttle_one_per_window) {
@@ -115,65 +64,7 @@ TEST(net_auth, keyed_throttle_one_per_window) {
     CHECK(t.allow("10.0.0.1", now + 61000));
 }
 
-TEST(net_auth, failure_limiter_blocks_after_limit) {
-    FailureLimiter f(3, 1000);
-    int64_t now = 5000000;
-    CHECK(!f.is_blocked("ip", now));
-    CHECK(!f.record_failure("ip", now));
-    CHECK(!f.record_failure("ip", now + 100));
-    CHECK(f.record_failure("ip", now + 200));   // 第 3 次：到达上限
-    CHECK(f.is_blocked("ip", now + 900));
-    CHECK(!f.is_blocked("other", now + 900));
-    CHECK(!f.is_blocked("ip", now + 1000));      // 新窗口
-    CHECK(!f.record_failure("ip", now + 1000));
-}
-
-// ———————— CidrTests ————————
-
-TEST(net_cidr, empty_allows_loopback_only) {
-    CidrMatcher m({});
-    CHECK(allowed(m, "127.0.0.1"));
-    CHECK(allowed(m, "::1"));
-    CHECK(allowed(m, "::ffff:127.0.0.1"));
-    CHECK(!allowed(m, "192.168.1.5"));
-    CHECK(m.is_allowed(std::nullopt));
-}
-
-TEST(net_cidr, ipv4_ranges) {
-    struct C { const char* cidr; const char* ip; bool expect; } cases[] = {
-        {"192.168.10.0/24", "192.168.10.77", true}, {"192.168.10.0/24", "192.168.11.1", false},
-        {"10.0.0.5/32", "10.0.0.5", true},          {"10.0.0.5", "10.0.0.5", true},
-        {"10.0.0.5", "10.0.0.6", false},            {"172.16.0.0/12", "172.31.255.255", true},
-        {"172.16.0.0/12", "172.32.0.1", false},     {"0.0.0.0/0", "8.8.8.8", true},
-    };
-    for (auto& c : cases) CHECK_EQ(allowed(CidrMatcher({c.cidr}), c.ip), c.expect);
-}
-
-TEST(net_cidr, ipv4_mapped_normalized) {
-    CidrMatcher m({"192.168.1.0/24"});
-    CHECK(allowed(m, "::ffff:192.168.1.5"));
-    CHECK(!allowed(m, "::ffff:192.168.2.5"));
-}
-
-TEST(net_cidr, ipv6_ranges) {
-    CidrMatcher m({"fd00::/8"});
-    CHECK(allowed(m, "fd12:3456::1"));
-    CHECK(!allowed(m, "fe80::1"));
-    CHECK(!allowed(m, "10.0.0.1"));
-}
-
-TEST(net_cidr, loopback_not_implicit_when_list_nonempty) {
-    CidrMatcher m({"10.255.0.0/24"});
-    CHECK(!allowed(m, "127.0.0.1"));
-    CHECK(allowed(m, "10.255.0.9"));
-}
-
-TEST(net_cidr, malformed_ignored_and_reported) {
-    CidrMatcher m({"nonsense", "10.0.0.0/33", "192.168.1.0/24", "", "1.2.3.4/-1"});
-    CHECK_EQ(m.count(), size_t(1));
-    CHECK_EQ(m.invalid().size(), size_t(4));
-    CHECK(allowed(m, "192.168.1.9"));
-}
+// ———————— 地址解析（网段白名单已删除）————————
 
 TEST(net_cidr, parse_ip_forms) {
     CHECK(parse_ip("[::1]").has_value());
@@ -193,15 +84,11 @@ TEST(net_config, defaults_disabled_loopback_only) {
     CHECK(!c.file_found);
     CHECK_EQ(c.bind, std::string("0.0.0.0"));
     CHECK_EQ(c.http_port, 8080);
-    CHECK(c.allowed_cidrs.empty());
-    CHECK(c.tokens.empty());
+    CHECK(c.tls);   // 缺省加密
     CHECK_EQ(c.max_clients, 4);
     CHECK(!c.serial.has_value());
-    CHECK_EQ(c.heartbeat_timeout_sec, 10);
-    CHECK_EQ(c.lease_grace_sec, 60);
-    CHECK_EQ(c.on_remote_lost, std::string("keep"));
-    CHECK_EQ(c.control_request_timeout_sec, 60);
     CHECK_EQ(c.write_rate_limit_per_sec, 10);
+    CHECK(c.warnings.empty());
 }
 
 TEST(net_config, parses_schema_with_comments_and_trailing_commas) {
@@ -222,12 +109,12 @@ TEST(net_config, parses_schema_with_comments_and_trailing_commas) {
     CHECK_EQ(c.source_path, path);
     CHECK_EQ(c.source_file_name(), std::string("api.json"));
     CHECK_EQ(c.http_port, 18080);
-    CHECK_EQ(c.allowed_cidrs.size(), size_t(1));
-    CHECK_EQ(c.tokens.size(), size_t(1));
-    if (!c.tokens.empty()) {
-        CHECK_EQ(c.tokens[0].role, std::string("operator"));
-        CHECK(c.tokens[0].estop == std::optional<bool>(true));
-        CHECK_EQ(c.tokens[0].name, std::string("PC-测试工位1"));
+    // 旧文件里的 allowedCidrs / tokens：照常读其余字段，只提醒一条
+    CHECK_EQ(c.warnings.size(), size_t(1));
+    if (!c.warnings.empty()) {
+        CHECK(c.warnings[0].find("tokens") != std::string::npos);
+        CHECK(c.warnings[0].find("allowedCidrs") != std::string::npos);
+        CHECK(c.warnings[0].find("允许远程控制") != std::string::npos);
     }
     CHECK_EQ(c.max_clients, 2);
     CHECK(c.serial == std::optional<std::string>("PR8-2026-0001"));
@@ -251,27 +138,21 @@ TEST(net_config, corrupt_json_defaults_with_error) {
 
 TEST(net_config, fixups_and_all_fields) {
     std::string err;
-    auto c = parse_api_config(R"({"ENABLED":true,"maxClients":0,"bind":" ","heartbeatTimeoutSec":-1,"leaseGraceSec":-5,
-        "controlRequestTimeoutSec":0,"writeRateLimitPerSec":0,"onRemoteLost":"STOPHEAT","autoGrantRemote":true,
-        "tokens":[{"name":"a","sha256":"x","role":"  "},{"name":"b","sha256":"y","estop":null}],"certPath":null,"httpsPort":8443})",
+    auto c = parse_api_config(R"({"ENABLED":true,"maxClients":0,"bind":" ","writeRateLimitPerSec":0,"certPath":null,"httpsPort":8443,"tls":false})",
                               "api.json", &err);
     CHECK(err.empty());
     CHECK(c.enabled);   // 键名大小写不敏感
     CHECK_EQ(c.max_clients, 4);
     CHECK_EQ(c.bind, std::string("0.0.0.0"));
-    CHECK_EQ(c.heartbeat_timeout_sec, 10);
-    CHECK_EQ(c.lease_grace_sec, 60);
-    CHECK_EQ(c.control_request_timeout_sec, 60);
     CHECK_EQ(c.write_rate_limit_per_sec, 10);
-    CHECK_EQ(c.on_remote_lost, std::string("stopHeat"));
-    CHECK(c.auto_grant_remote);
     CHECK_EQ(c.https_port, 8443);
-    CHECK_EQ(c.tokens.size(), size_t(2));
-    CHECK_EQ(c.tokens[0].role, std::string("viewer"));
-    CHECK(!c.tokens[1].estop.has_value());
+    CHECK(!c.tls);
     CHECK(c.warnings.empty());
-    auto c2 = parse_api_config(R"({"onRemoteLost":"explode"})", "api.json", &err);
-    CHECK_EQ(c2.on_remote_lost, std::string("keep"));
+    // 退役的租约 / 令牌字段：类型不对也不报错（不再解析），只提醒
+    auto c2 = parse_api_config(R"({"onRemoteLost":"explode","autoGrantRemote":"yes","heartbeatTimeoutSec":-1,"leaseGraceSec":5,
+        "controlRequestTimeoutSec":0,"tokens":{"bad":1},"httpPort":9000})", "api.json", &err);
+    CHECK(err.empty());
+    CHECK_EQ(c2.http_port, 9000);
     CHECK_EQ(c2.warnings.size(), size_t(1));
     auto c3 = parse_api_config(R"({"httpPort":"8080"})", "api.json", &err);   // 类型不对 → 默认 + 错误
     CHECK(!err.empty());
@@ -298,9 +179,6 @@ TEST(net_config, apply_env_overrides) {
     c3.enabled = true;
     apply_api_env(c3, get);
     CHECK(c3.enabled);
-    env = {{"PR_API_AUTOGRANT", "true"}};
-    apply_api_env(c3, get);
-    CHECK(c3.auto_grant_remote);
 }
 
 // ———————— IdempotencyStoreTests（时间：单调毫秒）————————
@@ -376,7 +254,7 @@ TEST(net_idem, waiter_released_on_complete_and_abandon) {
     CHECK(s.begin("k2", "h", "x", 0, f) == IdemBegin::New);
 }
 
-TEST(net_idem, scoped_key_isolates_tokens) {
+TEST(net_idem, scoped_key_isolates_sources) {
     IdempotencyStore s;
     std::string h = IdempotencyStore::hash("POST", "/x", "{}");
     IdemEntryPtr e, x;
@@ -441,6 +319,8 @@ TEST(net_errors, status_table_and_body) {
     CHECK_EQ(status_of("UNAUTHORIZED"), 401);
     CHECK_EQ(status_of("IP_NOT_ALLOWED"), 403);
     CHECK_EQ(status_of("NOT_EXPOSED"), 403);
+    CHECK_EQ(status_of("REMOTE_CONTROL_OFF"), 403);
+    CHECK_EQ(status_of("GONE"), 410);
     CHECK_EQ(status_of("CHANNEL_NOT_FOUND"), 404);
     CHECK_EQ(status_of("PROGRAM_INVALID"), 422);
     CHECK_EQ(status_of("CLIENT_TOO_OLD"), 426);

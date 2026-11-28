@@ -10,7 +10,7 @@
 #
 # 装出来的样子：
 #   /opt/reactor/bin/{reactord, reactor-hmi, rtu-probe, run_tests, fonts/}   上一版留在 /opt/reactor/bin.prev/
-#   /opt/reactor/deploy/            本目录的拷贝（switch-to-cpp.sh、rollback.sh、gen-token.sh … 以后从这里运行）
+#   /opt/reactor/deploy/            本目录的拷贝（switch-to-cpp.sh、rollback.sh … 以后从这里运行）
 #   /etc/reactord/                  hardware.json、api.json、reactord.env（已存在的不覆盖）；settings.json 由 reactord 写
 #   /var/lib/reactord/              数据（遥测 CSV、事件、会话、泄漏结果、程序库）
 #   /etc/systemd/system/reactord.service、reactord-hmi.service

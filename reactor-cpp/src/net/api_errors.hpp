@@ -12,7 +12,9 @@ namespace codes {
 inline constexpr const char* kBadRequest = "BAD_REQUEST";
 inline constexpr const char* kUnauthorized = "UNAUTHORIZED";
 inline constexpr const char* kForbiddenRole = "FORBIDDEN_ROLE";
-inline constexpr const char* kIpNotAllowed = "IP_NOT_ALLOWED";
+inline constexpr const char* kIpNotAllowed = "IP_NOT_ALLOWED";   // 只剩 Unix 入口的 uid 白名单会用（TCP 不再有网段白名单）
+inline constexpr const char* kRemoteControlOff = "REMOTE_CONTROL_OFF";   // 403：触屏「允许远程控制」关着，TCP 上的写命令一律拒绝
+inline constexpr const char* kGone = "GONE";                             // 410：已退役的端点（/control/*）
 inline constexpr const char* kNotExposed = "NOT_EXPOSED";
 inline constexpr const char* kSessionNotOwner = "SESSION_NOT_OWNER";
 inline constexpr const char* kNotFound = "NOT_FOUND";

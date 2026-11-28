@@ -80,6 +80,10 @@ ojson ApiService::augment_frame(const ctl::Snapshot& s) {
         }
     f["system"] = ojson{{"languageCode", cmd::wire_language(s.settings.settings.language)}, {"bootAt", utc_iso(boot_wall_ms_)}};
     f["revs"] = revs_json(&s);
+    // 远程控制（2026-11-29）：开关、「PC 控制中」（60 s 内被接受的最后一条远程写命令）、连着的电脑（TCP 上的 WS）
+    f["remote"] = remote_json();
+    // mode（C# 兼容）由同一个标记推出；快照里的值是上个控制周期算的，这里按现在重算，保证和 remote 一致（键位置不变）
+    if (f.contains("mode")) f["mode"] = mode();
     return f;
 }
 

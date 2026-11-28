@@ -160,6 +160,7 @@ const char* status_text(int s) {
         case 405: return "Method Not Allowed";
         case 408: return "Request Timeout";
         case 409: return "Conflict";
+        case 410: return "Gone";
         case 411: return "Length Required";
         case 413: return "Payload Too Large";
         case 416: return "Range Not Satisfiable";

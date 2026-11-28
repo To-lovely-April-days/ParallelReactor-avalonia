@@ -268,7 +268,6 @@ int main(int argc, char** argv) {
     while (!g_quit && (t_end == 0 || mono_ms() < t_end)) std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     LOGI("reactord", "正在退出…");
-    api->stop_ticker();
     srv->stop();
     api->stop();
     {

@@ -230,7 +230,7 @@ public:
         mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &rng.drbg);
         mbedtls_ssl_conf_min_tls_version(&conf, MBEDTLS_SSL_VERSION_TLS1_2);
         mbedtls_ssl_conf_max_tls_version(&conf, MBEDTLS_SSL_VERSION_TLS1_3);
-        mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_NONE);   // 不要客户端证书（PC 端用令牌鉴权）
+        mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_NONE);   // 不要客户端证书（PC 端不鉴权，能不能写看触屏「允许远程控制」）
         rc = mbedtls_ssl_conf_own_cert(&conf, &crt, &pk);
         if (rc != 0) {
             if (err) *err = "证书装不上（" + err_text(rc) + "）";

@@ -69,7 +69,7 @@ copy_conf() {
         info "$dst 和旧文件一样，跳过"
         return 0
     elif [[ "$name" == "api.json" ]] && cmp -s "$dst" "$SCRIPT_DIR/config/api.json"; then
-        replace=1   # 新目录里还是装的默认文件 → 换成旧的（PC 端已有的令牌、白名单继续有效）
+        replace=1   # 新目录里还是装的默认文件 → 换成旧的（端口 / 序列号沿用；旧文件里的 tokens / allowedCidrs / 租约字段 reactord 只提醒、不用）
     elif [[ $OVERWRITE -eq 1 ]]; then
         replace=1
     fi

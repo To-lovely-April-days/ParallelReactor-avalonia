@@ -529,6 +529,7 @@ void Core::accept_on(int lfd, bool unix_sock, int64_t now) {
             int one = 1;
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
             c->peer.transport = Transport::Tcp;
+            c->peer.secure = c->tls != nullptr;
             IpAddr ip;
             if (ss.ss_family == AF_INET) {
                 auto* a = reinterpret_cast<sockaddr_in*>(&ss);
@@ -1575,12 +1576,6 @@ bool Server::start(std::string* error) {
         k.audit("err", "接口绑定失败 · 10 秒后重试", err + " · 累计失败 1 次（同类事件每 10 分钟最多一条，重试照常进行）");
         if (error) *error = err;
     }
-    auto bad = k.gate.invalid_cidrs();
-    if (!bad.empty()) {
-        std::string list;
-        for (size_t i = 0; i < bad.size(); ++i) list += (i ? "、" : "") + bad[i];
-        k.audit("warn", "接口白名单含无效条目 · 已忽略", list);
-    }
     k.started = true;
     k.running = true;
     k.pool.start(k.opt.worker_threads);
@@ -1590,8 +1585,7 @@ bool Server::start(std::string* error) {
         if (k.tcp_fd >= 0) where += std::string(k.opt.tls ? "https://" : "http://") + k.opt.tcp_bind + ":" + std::to_string(k.tcp_port.load()) + k.opt.gate.api_prefix;
         if (k.unix_fd >= 0) where += (where.empty() ? "" : " · ") + std::string("unix:") + k.opt.unix_path;
         k.audit("info", "接口已启动",
-                where + " · 白名单 " + (k.gate.cidr_count() == 0 ? std::string("仅本机") : std::to_string(k.gate.cidr_count()) + " 段") +
-                    " · WS 上限 " + std::to_string(k.ws_cap_tcp.load()));
+                where + " · 不鉴权（写命令看触屏「允许远程控制」）· WS 上限 " + std::to_string(k.ws_cap_tcp.load()));
     }
     return true;
 }
@@ -1619,8 +1613,6 @@ void Server::update_config(const ApiConfig& cfg) {
     auto& k = *core_;
     k.gate.update_config(cfg);
     k.ws_cap_tcp = cfg.max_clients > 0 ? cfg.max_clients : 4;
-    for (auto& s : ws_sessions())
-        if (!s->auth().local && !k.gate.token_name_valid(s->auth().name)) s->close(ws::kClosePolicyViolation, "令牌已吊销");
 }
 
 size_t Server::ws_broadcast(std::shared_ptr<const std::string> msg, WsQueue q,

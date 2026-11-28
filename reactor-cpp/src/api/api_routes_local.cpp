@@ -62,6 +62,7 @@ struct UiChange {
     std::optional<std::string> pressure_unit, temp_unit, theme, keyboard;
     std::optional<bool> preflight;
     std::optional<double> retention;
+    std::optional<bool> allow_remote;   // remote.allowRemoteControl（只在这里——Unix 入口——能改）
 };
 
 // 程序库：store 的码 / 文案 → 接口契约 §3.7 的码
@@ -133,6 +134,9 @@ void Routes::local(ApiService& s, net::Router& r) {
             } else if (k == "ui.preflightChecklist") {
                 if (!v.is_boolean()) return bad_key(k, k + " 须为 true / false");
                 ui.preflight = v.get<bool>();
+            } else if (k == "remote.allowRemoteControl") {
+                if (!v.is_boolean()) return bad_key(k, k + " 须为 true / false");
+                ui.allow_remote = v.get<bool>();
             } else if (k == "storage.retentionDays") {
                 if (!v.is_number()) return bad_key(k, k + " 须为数值");
                 double d = v.get<double>();
@@ -162,6 +166,7 @@ void Routes::local(ApiService& s, net::Router& r) {
             if (ui.keyboard && *ui.keyboard != cur.ui_keyboard) ui_changed.push_back("ui.keyboard");
             if (ui.preflight && *ui.preflight != cur.ui_preflight_checklist) ui_changed.push_back("ui.preflightChecklist");
             if (ui.retention && *ui.retention != cur.storage_retention_days) ui_changed.push_back("storage.retentionDays");
+            if (ui.allow_remote && *ui.allow_remote != cur.allow_remote_control) ui_changed.push_back("remote.allowRemoteControl");
             auto extra = [ui](store::AppSettings& a) {
                 bool ch = false;
                 auto set_s = [&](const std::optional<std::string>& v, std::string& dst) {
@@ -173,6 +178,7 @@ void Routes::local(ApiService& s, net::Router& r) {
                 set_s(ui.keyboard, a.ui_keyboard);
                 if (ui.preflight && *ui.preflight != a.ui_preflight_checklist) { a.ui_preflight_checklist = *ui.preflight; ch = true; }
                 if (ui.retention && *ui.retention != a.storage_retention_days) { a.storage_retention_days = *ui.retention; ch = true; }
+                if (ui.allow_remote && *ui.allow_remote != a.allow_remote_control) { a.allow_remote_control = *ui.allow_remote; ch = true; }
                 return ch;
             };
             c.patch_settings(src, changes, stop_heat, extra, expected, [d, ui_changed](const OpResult& r) {
@@ -334,7 +340,7 @@ void Routes::local(ApiService& s, net::Router& r) {
     // 写：modified / by 由服务端按调用者身份填（决定记录），客户端给的忽略
     auto stamp = [self](store::LibKind k, ojson& body, const Source& src) {
         std::string now = store::fmt_wall(store::WallTime::local(self->now_wall()), "yyyy-MM-ddTHH:mm:ss");
-        std::string by = src.is_remote() ? src.client_id : "触屏";
+        std::string by = !src.is_remote() ? std::string("触屏") : src.client_name.empty() ? src.client_id : src.client_name;
         ojson& p = k == store::LibKind::Template ? body["program"] : body;
         if (!p.is_object()) return;
         p["modified"] = now;

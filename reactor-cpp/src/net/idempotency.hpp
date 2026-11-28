@@ -1,4 +1,4 @@
-// 写命令幂等表：(令牌名, Idempotency-Key) → (请求哈希, 状态, 响应)。TTL 10 min、容量 1000、只在内存。
+// 写命令幂等表：(来源, Idempotency-Key)（来源：触屏 = local，电脑 = ip:对端地址） → (请求哈希, 状态, 响应)。TTL 10 min、容量 1000、只在内存。
 // C#: Api/IdempotencyStore.cs + Endpoints.Write.cs CommandAsync 第 3 步。线程安全，时间由调用方传入（单调毫秒）。
 #pragma once
 #include <condition_variable>
@@ -33,7 +33,7 @@ using IdemEntryPtr = std::shared_ptr<IdemEntry>;
 
 class IdempotencyStore {
 public:
-    // 表内键：令牌名 + '\n' + key（按令牌隔离）
+    // 表内键：来源 + '\n' + key（按来源隔离）
     static std::string scoped_key(const std::string& token_name, const std::string& key);
     // 请求哈希：SHA-256(方法 + '\n' + 路径 + '\n' + 正文) 小写十六进制
     static std::string hash(const std::string& method, const std::string& path, const std::string& body);

@@ -4,8 +4,8 @@
 // 读写的是 ctl::ControlCore / ctl::Automation 的状态，「同步头」= 本次调用里完成的守卫 + 第一次状态修改，
 // 「异步尾」= 等硬件结果的回调（done 在控制线程上调用，恰好一次）。不需要等硬件的命令直接返回 OpResult。
 //
-// 每个命令的第一步是 admit（仲裁）：远程控制类要本令牌持有控制权；远程不能做 LocalOnly 的动作；远程控制中触屏的控制类 → MODE_REMOTE。
-// 严格守卫（C# CommandPolicy.Strict）只对远程生效。
+// 每个命令的第一步是 admit：远程不能做 LocalOnly 的动作（NOT_EXPOSED）；触屏「允许远程控制」关着时远程的任何写命令
+// → REMOTE_CONTROL_OFF（2026-11-29，取代控制租约）。触屏（本地）永远放行。严格守卫（C# CommandPolicy.Strict）只对远程生效。
 //
 // 线程：除构造外全部方法只在控制线程上调用。
 #pragma once
@@ -17,8 +17,7 @@
 #include <utility>
 #include <vector>
 
-#include "cmd/cmd_arbiter.hpp"
-#include "cmd/cmd_lease.hpp"
+#include "cmd/cmd_remote.hpp"
 #include "cmd/cmd_source.hpp"
 #include "core/units.hpp"
 #include "ctl/ctl_automation.hpp"
@@ -42,9 +41,8 @@ struct CommandsDeps {
     store::DataLogger* logger = nullptr;       // 会话 / 标记（可空：会话命令回 INTERNAL）
     store::SessionBook* sessions = nullptr;    // 可空
     hw::Hardware* hw = nullptr;                // 搅拌驱动器参数下发（可空）
-    ControlArbiter* arbiter = nullptr;         // 必填
-    ControlLease* lease = nullptr;             // 必填（允许 / 拒绝 / 切回本地）
-    std::function<int64_t()> mono_ms;          // 租约时钟（缺省 reactor::mono_ms）
+    RemoteControl* remote = nullptr;           // 必填（「允许远程控制」开关）
+    std::function<int64_t()> mono_ms;          // 单调时钟（缺省 reactor::mono_ms）
     core::PressureUnit unit = core::PressureUnit::MPa;
     bool simulated = false;
     std::string prefs_path;                    // 每路手动设定（到位范围 / 防超调）的存档；空 = 不存
@@ -73,7 +71,7 @@ class Commands {
 public:
     explicit Commands(CommandsDeps d);
 
-    // 仲裁（每个命令第一步）：nullopt = 放行；MODE_REMOTE 按 warn，其余 err
+    // 准入（每个命令第一步）：nullopt = 放行
     std::optional<OpResult> admit(const Source& src, ActionClass cls, Exposure exp = Exposure::Remote) const;
 
     // ---- 系统 ----
@@ -134,13 +132,6 @@ public:
     OpResult end_session(const Source& src);
     OpResult add_marker(const Source& src, const std::string& text);
     void end_session_on_exit();   // 退出服务时（C# ExitAppTailAsync 的 EndTestSession）
-
-    // ---- 控制权（本地） ----
-    OpResult grant_control(const Source& src, const std::string& request_id);
-    OpResult deny_control(const Source& src, const std::string& request_id);
-    OpResult take_back_control(const Source& src);
-    // 宽限期满（租约已作废）：policy = keep / stopHeat / estop（estop = 全部停止含搅拌，新后端没有急停）
-    void on_remote_lost(const std::string& policy, const std::string& token, const std::string& client);
 
     // ---- 设置（本地） ----
     // changes：按 SettingSpec::name；expected_revision 给了且不等 → REVISION_CONFLICT。写设备的项（搅拌电流 / 待机 / 细分）另下发驱动器

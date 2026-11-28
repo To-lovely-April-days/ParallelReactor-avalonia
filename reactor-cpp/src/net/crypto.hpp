@@ -1,4 +1,4 @@
-// 接口层用到的几个小算法：SHA-1（WebSocket 握手）、SHA-256（令牌哈希、幂等哈希）、base64、十六进制、定时比较。
+// 接口层用到的几个小算法：SHA-1（WebSocket 握手）、SHA-256（幂等哈希；以前也用于令牌哈希）、base64、十六进制、定时比较。
 // 纯函数，线程安全，零依赖。
 #pragma once
 #include <array>

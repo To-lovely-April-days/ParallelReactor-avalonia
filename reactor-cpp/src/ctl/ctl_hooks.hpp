@@ -3,7 +3,7 @@
 // 第二阶段（程序引擎 / 气路序列 / 泄漏测试 / 容积标定 / 自整定）实现 ProgramHooks、ActivityHooks，
 // 并通过 ControlCore 的公开方法驱动设备（write_valves / set_valve_hold / start_fixed_heat / start_curve_with /
 // begin_pressure_watch / start_uptake …），通过 add_gas_abort_listener 收到「无条件中止气路」。
-// 第三阶段（命令层 / 控制租约 / 接口）实现 ModeHooks，并经 ControlCore::post / call 把命令投递到控制线程执行。
+// 第三阶段（命令层 / 接口）实现 ModeHooks，并经 ControlCore::post / call 把命令投递到控制线程执行。
 #pragma once
 #include <cstdint>
 #include <string>

@@ -37,15 +37,14 @@ namespace reactor::api {
 namespace oc = core::op_codes;
 
 namespace {
-cmd::CommandsDeps commands_deps(const ApiDeps& d, cmd::ControlArbiter& a, cmd::ControlLease& l) {
+cmd::CommandsDeps commands_deps(const ApiDeps& d, cmd::RemoteControl& rc) {
     cmd::CommandsDeps c;
     c.core = d.core;
     c.automation = d.automation;
     c.logger = d.logger;
     c.sessions = d.sessions;
     c.hw = d.hw;
-    c.arbiter = &a;
-    c.lease = &l;
+    c.remote = &rc;
     c.mono_ms = d.mono_ms ? d.mono_ms : [] { return reactor::mono_ms(); };
     c.unit = d.unit;
     c.simulated = d.hw ? d.hw->simulated : false;
@@ -66,13 +65,12 @@ std::string trunc200(const std::string& s) {
 }  // namespace
 
 ApiService::ApiService(ApiDeps d)
-    : d_(fill_defaults(std::move(d))), lease_(arbiter_), commands_(commands_deps(d_, arbiter_, lease_)), alive_(std::make_shared<std::atomic<bool>>(true)) {
+    : d_(fill_defaults(std::move(d))), commands_(commands_deps(d_, remote_)), alive_(std::make_shared<std::atomic<bool>>(true)) {
     boot_id_ = cmd::random_hex(4);
     boot_wall_ms_ = d_.wall_ms();
-    const auto& c = d_.cfg;
-    lease_.configure(static_cast<int64_t>(c.heartbeat_timeout_sec) * 1000, static_cast<int64_t>(c.lease_grace_sec) * 1000,
-                     static_cast<int64_t>(c.control_request_timeout_sec) * 1000);
-    lease_.on_transition = [this](const cmd::LeaseEvent& e) { on_lease_event(e); };
+    // 「允许远程控制」的权威值在设置里（settings.json AllowRemoteControl，缺省关）；这里放一份原子镜像给 I/O 线程判定，
+    // 之后只由 Commands::patch_settings（触屏改设置）更新
+    remote_.set_allowed(d_.core->settings().settings.allow_remote_control);
     d_.core->set_mode_hooks(this);
     runs_ = std::make_shared<RunsBook>(d_.data_dir);
     // WS progress（设计文档 §5.4）：程序引擎的步骤 / 结束回调在控制线程上，只做入队
@@ -91,7 +89,6 @@ ApiService::ApiService(ApiDeps d)
 }
 
 ApiService::~ApiService() {
-    stop_ticker();
     stop();
     d_.core->set_mode_hooks(nullptr);   // 只在核心已停止（或还没启动）时析构
 }
@@ -129,40 +126,18 @@ void ApiService::start() {
         if (!alive->load() || ws_count_.load() == 0) return;
         hub_push(HubKind::Local, dump(ojson{{"type", "notice"}, {"kind", kind}, {"message", msg}, {"ts", utc_iso(now_wall())}}));
     });
-    if (d_.lease_ticker)
-        ticker_ = std::thread([this] {
-            std::unique_lock<std::mutex> lk(ticker_mu_);
-            while (!ticker_stop_.load()) {
-                ticker_cv_.wait_for(lk, std::chrono::seconds(1));
-                if (ticker_stop_.load()) break;
-                lk.unlock();
-                lease_.tick(now_mono());
-                lk.lock();
-            }
-        });
     // C# ApiHost.TryStart 的配置警告（net 只记传输相关的）
     const auto& c = d_.cfg;
-    if (c.enabled && c.tokens.empty())
-        audit_plain("warn", "接口未配置任何令牌 · 除 /health 外所有请求都会返回 401",
-                    "请在 " + c.source_file_name() + " 的 tokens 里加入令牌的 SHA-256" + (c.file_found ? "" : "（该文件不存在，当前为 PR_API=1 强制启用）"));
     if (c.enabled && (c.https_port > 0 || (c.cert_path && !c.cert_path->empty())))
         audit_plain("warn", "已忽略 httpsPort / certPath",
                     "加密直接开在 httpPort 上（api.json \"tls\"），证书由设备自己生成在配置目录 tls/ 下，不用另配");
     if (c.enabled && !c.tls)
         audit_plain("warn", "PC 连接未加密（api.json \"tls\": false）",
-                    "令牌和数据都是明文传输，只建议给还不支持加密的老版本 PC 端临时使用；删掉这一项或改成 true 即恢复加密");
+                    "数据明文传输，只建议给还不支持加密的老版本 PC 端临时使用；删掉这一项或改成 true 即恢复加密");
     for (const auto& w : c.warnings) audit_plain("warn", "接口配置已修正", c.source_file_name() + "：" + w);
-    if (c.enabled && c.auto_grant_remote)
-        audit_plain("warn", "远程控制申请免触屏确认（autoGrantRemote）", "任何 operator 令牌申请即获控制权；只用于无人值守 / 验收，现场请关闭");
-}
-
-void ApiService::stop_ticker() {
-    ticker_stop_.store(true);
-    {
-        std::lock_guard<std::mutex> lk(ticker_mu_);
-        ticker_cv_.notify_all();
-    }
-    if (ticker_.joinable()) ticker_.join();
+    if (c.enabled && remote_.allowed())
+        audit_plain("warn", "允许远程控制：开",
+                    "同一网络里的任何电脑都可以操作这台设备（不鉴权）· 不需要时请在触屏「设置 → 网络」关掉");
 }
 
 void ApiService::stop() {
@@ -183,9 +158,12 @@ void ApiService::stop() {
     if (hub_thread_.joinable()) hub_thread_.join();
 }
 
+// 快照 mode（C# 兼容字段）：由「PC 控制中」标记推出来——60 s 内有电脑的写命令被接受 → remote + 它的名字（没报名字用地址），
+// 否则 local。只用于显示，不代表独占（2026-11-29 起触屏和电脑可以同时操作）。新客户端请看 remote 对象。
 ojson ApiService::mode() const {
-    bool remote = arbiter_.mode() == cmd::ControlMode::Remote;
-    return ojson{{"control", remote ? "remote" : "local"}, {"holder", remote ? ojson(arbiter_.holder_name()) : ojson(nullptr)}};
+    auto c = remote_.controller(d_.wall_ms());
+    if (!c) return ojson{{"control", "local"}, {"holder", nullptr}};
+    return ojson{{"control", "remote"}, {"holder", c->name.empty() ? c->address : c->name}};
 }
 
 std::optional<std::string> ApiService::utc_of_mono(std::optional<int64_t> mono) const {
@@ -202,76 +180,6 @@ int64_t ApiService::audit(const std::string& level, const std::string& title, co
 
 void ApiService::audit_plain(const std::string& level, const std::string& title, const std::string& detail) {
     if (d_.logger) d_.logger->event(store::WallTime::local(now_wall()), level, "接口", title, detail, "system", std::nullopt, std::nullopt, "system.api");
-}
-
-// ===================== 控制权迁移 → 审计 / 推送 / onRemoteLost（C# ControlService.OnTransition） =====================
-
-void ApiService::on_lease_event(const cmd::LeaseEvent& e) {
-    using K = cmd::LeaseEventKind;
-    const char *kind = "control.mode", *level = "info", *title = "控制模式变化";
-    switch (e.kind) {
-        case K::Requested: kind = "control.requested"; title = "远程申请控制权"; break;
-        case K::Granted: kind = "control.granted"; title = "已授权远程控制"; break;
-        case K::Denied: kind = "control.denied"; title = "拒绝远程控制申请"; break;
-        case K::RequestExpired: kind = "control.requestExpired"; level = "warn"; title = "远程控制申请超时"; break;
-        case K::Released: kind = "control.released"; title = "远程释放控制权 · 回到本地"; break;
-        case K::TakenBack: kind = "control.takenBack"; title = "本地切回 · 远程租约作废"; break;
-        case K::Lost: kind = "control.lost"; level = "warn"; title = "远程心跳丢失 · 设备继续运行"; break;
-        case K::Resumed: kind = "control.resumed"; title = "远程心跳恢复"; break;
-        case K::Expired: kind = "control.expired"; level = "warn"; title = "远程宽限期满 · 租约作废、回到本地"; break;
-        case K::Invalidated: kind = "control.mode"; level = "warn"; title = "控制权被收回 · 远程租约作废"; break;
-    }
-    std::string detail = e.detail + (e.kind == K::Expired ? " · onRemoteLost = " + d_.cfg.on_remote_lost : "");
-    if (!e.token.empty()) detail += " · 令牌 " + e.token;
-    if (e.lease_id) detail += " · 租约 " + e.lease_id->substr(0, 8) + "…";
-    audit(level, title, detail, "remote", e.client.empty() ? std::nullopt : std::optional<std::string>(e.client), std::nullopt, kind);
-
-    const char* result = nullptr;
-    switch (e.kind) {
-        case K::Granted: case K::Resumed: result = "granted"; break;
-        case K::Denied: result = "denied"; break;
-        case K::RequestExpired: result = "expired"; break;
-        case K::Requested: result = "pending"; break;
-        case K::Lost: result = "lost"; break;
-        case K::Expired: case K::TakenBack: case K::Released: case K::Invalidated: result = "revoked"; break;
-    }
-    bool remote = arbiter_.mode() == cmd::ControlMode::Remote;
-    std::optional<int64_t> lease_exp;
-    if (e.state == cmd::LeaseState::Remote || e.state == cmd::LeaseState::RemoteLost) lease_exp = e.at + lease_.heartbeat_timeout_ms();
-    ojson m;
-    m["type"] = "control";
-    m["event"] = cmd::lease_event_name(e.kind);
-    m["mode"] = remote ? "remote" : "local";
-    m["holder"] = remote ? ojson(arbiter_.holder_name()) : ojson(nullptr);
-    m["state"] = cmd::lease_state_word(e.state);
-    m["requestId"] = opt_str(e.request_id);
-    m["result"] = result ? ojson(result) : ojson(nullptr);
-    m["leaseId"] = nullptr;   // leaseId 不进 WS（同一令牌的另一台 PC 也在听）
-    m["leaseExpiresAt"] = opt_str(utc_of_mono(lease_exp));
-    m["heartbeatTimeoutSec"] = d_.cfg.heartbeat_timeout_sec;
-    m["detail"] = e.detail;
-    m["ts"] = utc_iso(now_wall());
-    // 触屏弹窗要的字段（新增，PC 端忽略）：申请方的客户端名 / 令牌名
-    m["client"] = e.client.empty() ? ojson(nullptr) : ojson(e.client);
-    m["token"] = e.token.empty() ? ojson(nullptr) : ojson(e.token);
-    // 待处理的申请（触屏据此弹「允许 / 拒绝」框，调 POST /control/requests/{id}/grant|deny）
-    m["pending"] = e.state == cmd::LeaseState::Requested && e.request_id
-                       ? ojson{{"requestId", *e.request_id}, {"clientName", e.client}, {"tokenName", e.token},
-                               {"expiresAt", opt_str(utc_of_mono(e.at + lease_.request_timeout_ms()))}}
-                       : ojson(nullptr);
-    hub_push(HubKind::Control, dump(m));
-
-    if (e.kind == K::Lost) {
-        std::string client = e.client;
-        int grace = d_.cfg.lease_grace_sec;
-        d_.core->post([this, client, grace] {
-            d_.core->emit_notice("warn", "远程连接丢失（" + client + "）· 设备继续运行 · 宽限 " + std::to_string(grace) + " s");
-        });
-    }
-    if (e.kind == K::Expired) {
-        std::string policy = d_.cfg.on_remote_lost, token = e.token, client = e.client;
-        d_.core->post([this, policy, token, client] { commands_.on_remote_lost(policy, token, client); });
-    }
 }
 
 // ===================== WS 中枢（C# WsHub 扇出） =====================
@@ -293,8 +201,11 @@ void ApiService::hub_push(HubKind k, std::string json) {
 namespace {
 struct WsState {
     std::atomic<bool> telemetry{true}, events{true}, alarms{true}, progress{false};
-    std::string token;
     bool local = false;
+    // 远程连接的显示信息（snapshot remote.clients）：on_open 里定好，之后只读
+    std::string name, address;
+    int64_t connected_wall_ms = 0;
+    bool secure = false;
 };
 WsState* state_of(const net::WsSession& s) { return static_cast<WsState*>(s.user.get()); }
 }  // namespace
@@ -359,8 +270,11 @@ void ApiService::hub_loop() {
 
 void ApiService::ws_open(const net::WsSessionPtr& s, const net::Request& q) {
     auto st = std::make_shared<WsState>();
-    st->token = q.auth.name;
     st->local = q.auth.local;
+    st->name = client_name_of(q);
+    st->address = q.peer.ip_text;
+    st->connected_wall_ms = now_wall();
+    st->secure = q.peer.secure;
     s->user = st;
     ws_count_.fetch_add(1);
     s->send(dump(hello_json()), net::WsQueue::Event);
@@ -401,10 +315,7 @@ void ApiService::ws_message(const net::WsSessionPtr& s, const std::string& text)
     if (type == "ping") {
         s->send(dump(ojson{{"type", "pong"}, {"ts", utc_iso(now_wall())}}));
     } else if (type == "hb") {
-        if (root.contains("lease") && root["lease"].is_string() && !root["lease"].get<std::string>().empty()) {
-            auto hb = lease_.heartbeat(root["lease"].get<std::string>(), st ? st->token : "", now_mono());
-            if (!hb.ok) s->send(dump(ojson{{"type", "error"}, {"code", hb.code}, {"message", hb.message}}));
-        }
+        // 旧 PC 端的租约心跳：2026-11-29 起没有租约，收到就忽略（不回错误，免得老客户端反复报错）
     } else if (type == "subscribe") {
         std::vector<std::string> topics;
         if (root.contains("topics") && root["topics"].is_array())
@@ -482,64 +393,41 @@ ojson ApiService::hello_json() {
     m["eventSeqHead"] = d_.events->head();
     m["telemetrySeqHead"] = cur ? cur->seq : 0;
     m["control"] = mode();
+    m["remote"] = remote_json();
     m["eventRingSize"] = store::EventStore::kRingSize;
     return m;
 }
 
-ojson ApiService::control_state_json() {
-    auto s = lease_.snapshot(now_mono());
-    ojson m = mode();
-    ojson j;
-    j["mode"] = m["control"];
-    j["holder"] = m["holder"];
-    j["holderToken"] = s.has_lease ? ojson(s.token) : ojson(nullptr);
-    j["state"] = cmd::lease_state_word(s.state);
-    j["leaseExpiresAt"] = opt_str(utc_of_mono(s.lease_expires_at));
-    j["leaseHardExpiresAt"] = opt_str(utc_of_mono(s.hard_expires_at));
-    j["pending"] = s.state == cmd::LeaseState::Requested
-                       ? ojson{{"requestId", s.request_id.value_or("")},
-                               {"clientName", s.client},
-                               {"tokenName", s.token},
-                               {"expiresAt", opt_str(utc_of_mono(s.request_deadline))}}
-                       : ojson(nullptr);
-    j["autoGrant"] = d_.cfg.auto_grant_remote;
-    j["heartbeatTimeoutSec"] = d_.cfg.heartbeat_timeout_sec;
-    j["leaseGraceSec"] = d_.cfg.lease_grace_sec;
-    j["requestTimeoutSec"] = d_.cfg.control_request_timeout_sec;
-    j["onRemoteLost"] = d_.cfg.on_remote_lost;
-    return j;
+// ===================== 远程控制：remote 对象、客户端名 =====================
+
+std::string ApiService::client_name_of(const net::Request& q) {
+    std::string raw = trim(q.header(net::headers::kClientName));
+    // 头：百分号编码的 UTF-8（RFC 3986；'+' 不当空格），也收纯 ASCII 原文。查询参数在解析时已经解码过
+    if (!raw.empty()) raw = net::url_decode(raw, false);
+    else raw = q.query_param(net::headers::kClientNameQuery);
+    return cmd::sanitize_client_name(raw);
 }
 
-ojson ApiService::request_result_json(const cmd::RequestOutcome& r) {
+ojson ApiService::remote_json() {
     ojson j;
-    j["requestId"] = r.request_id;
-    if (r.lease) {
-        j["result"] = "granted";
-        j["expiresAt"] = nullptr;
-        j["leaseId"] = r.lease->lease_id;
-        j["leaseExpiresAt"] = opt_str(utc_of_mono(r.lease->expires_at));
-    } else {
-        j["result"] = "pending";
-        j["expiresAt"] = opt_str(utc_of_mono(r.deadline));
-        j["leaseId"] = nullptr;
-        j["leaseExpiresAt"] = nullptr;
-    }
-    j["heartbeatTimeoutSec"] = d_.cfg.heartbeat_timeout_sec;
-    j["leaseGraceSec"] = d_.cfg.lease_grace_sec;
-    j["requestKey"] = r.secret.empty() ? ojson(nullptr) : ojson(r.secret);
-    return j;
-}
-
-ojson ApiService::request_status_json(const cmd::RequestStatus& s) {
-    ojson j;
-    j["requestId"] = s.request_id;
-    j["result"] = cmd::request_result_word(s.result);
-    j["clientName"] = s.client;
-    j["expiresAt"] = opt_str(utc_of_mono(s.deadline));
-    j["leaseId"] = s.lease ? ojson(s.lease->lease_id) : ojson(nullptr);
-    j["leaseExpiresAt"] = s.lease ? opt_str(utc_of_mono(s.lease->expires_at)) : ojson(nullptr);
-    j["heartbeatTimeoutSec"] = d_.cfg.heartbeat_timeout_sec;
-    j["leaseGraceSec"] = d_.cfg.lease_grace_sec;
+    j["allowed"] = remote_.allowed();
+    auto c = remote_.controller(now_wall());
+    j["controller"] = c ? ojson{{"name", c->name.empty() ? ojson(nullptr) : ojson(c->name)},
+                                {"address", c->address},
+                                {"lastWriteAt", utc_iso(c->last_write_wall_ms)}}
+                        : ojson(nullptr);
+    ojson clients = ojson::array();
+    if (srv_)
+        for (const auto& ws : srv_->ws_sessions()) {
+            if (!ws->ready() || !ws->is_open()) continue;   // ready 之后 user 才设好
+            auto st = state_of(*ws);
+            if (!st || st->local) continue;
+            clients.push_back(ojson{{"name", st->name.empty() ? ojson(nullptr) : ojson(st->name)},
+                                    {"address", st->address},
+                                    {"connectedAt", utc_iso(st->connected_wall_ms)},
+                                    {"secure", st->secure}});
+        }
+    j["clients"] = clients;
     return j;
 }
 
@@ -642,6 +530,8 @@ ojson ApiService::settings_json(const store::SettingsState& ss) const {
                     {"preflightChecklist", s.ui_preflight_checklist}};
     j["program"] = ojson{{"gasWaitMaxMin", jnum(s.program_gas_wait_min)}};
     j["storage"] = ojson{{"retentionDays", jnum(s.storage_retention_days)}};
+    // 远程控制开关（2026-11-29）：TCP 上只读；只能在触屏改（PATCH /settings 的 remote.allowRemoteControl，Unix 入口）
+    j["remote"] = ojson{{"allowRemoteControl", s.allow_remote_control}};
     return j;
 }
 
@@ -723,18 +613,17 @@ net::Response ApiService::command(const net::Request& q, const WriteSpec& spec, 
     const std::string key = trim(q.header(net::headers::kIdempotency));
     const std::string op_id = key.empty() ? cmd::new_guid() : key;
     const std::string ip = local ? "local" : (q.peer.ip_text.empty() ? "-" : q.peer.ip_text);
-    const std::string lease_header = trim(q.header(net::headers::kLease));
-    const std::string lease_tag = lease_header.empty() ? "-" : lease_header.size() > 8 ? lease_header.substr(0, 8) + "…" : lease_header;
+    const std::string client_name = local ? std::string() : client_name_of(q);   // X-Client-Name（只用于显示）
     const std::string source = local ? "local" : "remote";
     const std::string who = local ? "触屏命令 " : "远程命令 ";
     const std::string kind = "op." + spec.action;
-    std::string client = local ? "触屏" : auth.name;
+    const std::string client = local ? std::string("触屏") : (client_name.empty() ? ip : client_name);
     net::IdemEntryPtr entry;
     bool owned = false;
     const std::string& raw = q.body;
 
     auto detail = [&](const std::string& message) {
-        std::string who_part = local ? std::string("触屏") : client + "（令牌 " + auth.name + " · ip " + ip + " · 租约 " + lease_tag + "）";
+        std::string who_part = local ? std::string("触屏") : (client_name.empty() ? std::string("ip ") + ip : client_name + "（ip " + ip + "）");
         std::string shown = spec.redact_body ? std::string("（正文含密码，不记录）") : trunc200(raw);
         return method + " " + path + " · " + who_part + " · " + shown + (message.empty() ? "" : " · " + message);
     };
@@ -747,6 +636,11 @@ net::Response ApiService::command(const net::Request& q, const WriteSpec& spec, 
     auto reject = [&](const std::string& code, const std::string& message, const std::string& in_progress_op = "",
                       const ojson& rdetail = nullptr) {
         const std::string& op = in_progress_op.empty() ? op_id : in_progress_op;
+        // 开关关着被拒：同一地址每分钟只审计一条（不然一台电脑反复点能刷满事件记录），opEventSeq 为 0
+        if (code == oc::kRemoteControlOff && !off_audit_.allow(ip, now_mono())) {
+            auto h = error_http(op, code, message, rdetail, 0);
+            return json_response(h.status, h.body);
+        }
         int64_t seq = audit("warn", who + spec.action + " · " + std::to_string(net::status_of(code)) + " " + code, detail(message), source,
                             client, op, kind);
         auto h = error_http(op, code, message, rdetail, seq);
@@ -754,28 +648,16 @@ net::Response ApiService::command(const net::Request& q, const WriteSpec& spec, 
         return json_response(h.status, h.body);
     };
 
-    // 0. 来源标签：带了有效租约就用申请时的客户端名
-    if (!local && !lease_header.empty()) {
-        auto pre = lease_.validate(lease_header, auth.name, now_mono());
-        if (pre.ok) client = pre.client;
-    }
-    // 1. 角色 / 急停权限位
-    if (!local) {
-        if (spec.estop) {
-            if (!auth.estop) return reject(oc::kForbiddenRole, "该令牌没有急停权限（estop）");
-        } else if (!auth.has_role(spec.role) && !(spec.cls == cmd::ActionClass::Stop && auth.estop)) {
-            return reject(oc::kForbiddenRole, spec.role == net::Role::Admin              ? "该操作需要 admin 角色"
-                                              : spec.cls == cmd::ActionClass::Stop ? "停止类命令需要 operator 角色或 estop 权限位"
-                                                                                   : "viewer 令牌只能读取 · 写命令需要 operator 及以上角色");
-        }
-    }
+    // 1. 远程控制开关（2026-11-29，取代令牌角色 + 控制租约）：TCP 上任何写命令——含停止 / 全部停止 / 暂停 / /estop——
+    //    在触屏「允许远程控制」关着时一律 403；开着时任何电脑都能写。本地（触屏）不受影响。
+    if (!local && !remote_.allowed()) return reject(oc::kRemoteControlOff, cmd::RemoteControl::kMsgOff);
     // 2. 正文
     auto body = parse_body(raw);
     if (!body.error.empty()) return reject(oc::kBadRequest, body.error);
-    // 3. 幂等（按令牌隔离）
+    // 3. 幂等（按来源隔离：触屏 = local，电脑 = 对端地址）
     if (!key.empty()) {
         if (key.size() > net::kIdemKeyMaxLen) return reject(oc::kBadRequest, "Idempotency-Key 过长（≤ 128 字符）");
-        auto a = idem_.acquire(net::IdempotencyStore::scoped_key(auth.name, key), net::IdempotencyStore::hash(method, path, raw), op_id,
+        auto a = idem_.acquire(net::IdempotencyStore::scoped_key(local ? std::string("local") : "ip:" + ip, key), net::IdempotencyStore::hash(method, path, raw), op_id,
                                now_mono());
         switch (a.kind) {
             case net::IdemBegin::New:
@@ -795,13 +677,8 @@ net::Response ApiService::command(const net::Request& q, const WriteSpec& spec, 
     } else if (spec.idem_required) {
         return reject(oc::kPreconditionRequired, method + " " + path + " 非幂等 · 必须带 Idempotency-Key（§7.1）");
     }
-    // 4. 动作类 → 租约（远程控制类）。本地：仲裁在命令层 admit 里判（远程控制中 → MODE_REMOTE）
-    if (spec.cls == cmd::ActionClass::Control && !local) {
-        auto chk = lease_.validate(lease_header, auth.name, now_mono());
-        if (!chk.ok) return reject(chk.code, chk.message);
-        client = chk.client;
-    }
-    cmd::Source src = local ? cmd::Source::local() : cmd::Source::remote(auth.name, client);
+    // 4. 来源（命令层 admit 再按开关 / LocalOnly 判一次，兜底）
+    cmd::Source src = local ? cmd::Source::local() : cmd::Source::remote(ip, client_name);
     // 5. 参数绑定
     Bound b = bind(body.ptr(), q, src);
     if (!b.code.empty()) return reject(b.code, b.message, "", b.detail);
@@ -891,11 +768,13 @@ net::Response ApiService::command(const net::Request& q, const WriteSpec& spec, 
                         op_id, kind);
     auto http = build(seq);
     publish(op_id, spec.action, client, http, seq);
+    // 「PC 控制中」：只有被接受（2xx：confirmed / accepted / 硬件未确认）的远程写命令才点亮；被拒的（4xx / 5xx）不算
+    if (!local && http.status >= 200 && http.status < 300) remote_.note_accepted_write(client_name, ip, now_wall());
 
     if (outcome == Kind::Unconfirmed || outcome == Kind::Unknown) {
         // 最终结果回来后记 op.<action>.result（同一 opId）、推第二条 opEvent、回填幂等表
-        std::string token = auth.name, cl = client, who_s = who, src_word = source;
-        std::string tail_who = local ? std::string("触屏") : cl + "（令牌 " + token + " · ip " + ip + " · 租约 " + lease_tag + "）";
+        std::string cl = client, who_s = who, src_word = source;
+        std::string tail_who = local ? std::string("触屏") : (client_name.empty() ? std::string("ip ") + ip : client_name + "（ip " + ip + "）");
         auto e = entry;
         auto late = [this, e, op_id, cl, action, who_s, src_word, kind, tail_who, publish](const ctl::OpResult& r) {
             auto fin = result_http(r, op_id, 0);

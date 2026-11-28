@@ -1,4 +1,4 @@
-// 命令层：仲裁、系统（全部停止 / 开始运行 / 预运行检查）、记录（报警 / 会话 / 标记）、控制权、设置。
+// 命令层：准入、系统（全部停止 / 开始运行 / 预运行检查）、记录（报警 / 会话 / 标记）、设置。
 // C#: Commands/OperatorCommands.cs、.System.cs、.Records.cs、.Control.cs、.Settings.cs、Api/Hmi/ControlBridge.cs、
 //     ViewModels/MainViewModel.cs ComputePreRun、Models/RunSelection.cs、ViewModels/MainViewModel.Logging.cs（会话）
 #include <algorithm>
@@ -64,9 +64,11 @@ Commands::Commands(CommandsDeps d) : d_(std::move(d)) {
 int64_t Commands::now_mono() const { return d_.mono_ms(); }
 
 std::optional<OpResult> Commands::admit(const Source& src, ActionClass cls, Exposure exp) const {
-    auto dec = d_.arbiter->check(cls, src, exp);
-    if (dec.allowed) return std::nullopt;
-    return OpResult::fail(dec.code, dec.message, dec.code == oc::kModeRemote ? "warn" : "err");
+    if (!src.is_remote()) return std::nullopt;   // 触屏永远放行
+    // 远程：不对外的动作、复位一律拒绝；其余只看「允许远程控制」开关（停止类也一样，2026-11-29）
+    if (exp == Exposure::LocalOnly || cls == ActionClass::Reset) return OpResult::fail(oc::kNotExposed, RemoteControl::kMsgNotExposed);
+    if (!d_.remote || !d_.remote->allowed()) return OpResult::fail(oc::kRemoteControlOff, RemoteControl::kMsgOff);
+    return std::nullopt;
 }
 
 // ==================== 全部停止 / 兼容急停 ====================
@@ -360,64 +362,6 @@ OpResult Commands::add_marker(const Source& src, const std::string& text_in) {
                                 {"sessionId", key ? ojson(*key) : ojson(nullptr)}});
 }
 
-// ==================== 控制权（本地） ====================
-
-OpResult Commands::grant_control(const Source& src, const std::string& request_id) {
-    if (auto d = admit(src, ActionClass::Record, Exposure::LocalOnly)) return *d;
-    auto lease = d_.lease->grant(request_id, now_mono());
-    if (!lease) return OpResult::fail(oc::kNotFound, "该申请已过期或不存在", "warn");
-    return OpResult::done("已允许 " + lease->client + " 远程控制", "ok", ojson{{"requestId", request_id}, {"client", lease->client}});
-}
-
-OpResult Commands::deny_control(const Source& src, const std::string& request_id) {
-    if (auto d = admit(src, ActionClass::Record, Exposure::LocalOnly)) return *d;
-    bool ok = d_.lease->deny(request_id, now_mono());
-    return ok ? OpResult::done("已拒绝远程控制申请", "warn", ojson{{"requestId", request_id}}) : OpResult::none();
-}
-
-OpResult Commands::take_back_control(const Source& src) {
-    if (auto d = admit(src, ActionClass::Record, Exposure::LocalOnly)) return *d;
-    bool was = d_.lease->take_back(now_mono());
-    return was ? OpResult::done("已切回本地控制 · 远程租约作废", "ok") : OpResult::none();
-}
-
-void Commands::on_remote_lost(const std::string& policy, const std::string& token, const std::string& client) {
-    Source src = Source::remote(token, client);
-    if (policy == "estop") {
-        // 没有急停：按「全部停止（含搅拌）」处理（设计文档 §5.3 的 /estop 兼容语义）
-        ctl::StopAllOptions o;
-        o.stop_stir = true;
-        o.source = src.label() + " · 心跳丢失（onRemoteLost = estop）";
-        core().request_stop_all(o, {});
-        core().alarms().log("warn", "系统", "远程心跳丢失 · 已全部停止", client + " · onRemoteLost = estop（新后端按全部停止含搅拌处理）",
-                            "control.remoteLostStop");
-        core().emit_notice("err", "远程 " + client + " 心跳丢失 · 已按设置全部停止");
-        return;
-    }
-    if (policy == "stopHeat") {
-        std::string label = started_by_of(src);
-        std::vector<int> progs, chans;
-        for (int rvid : programs().running_ids()) {
-            const auto* info = programs().run_info(rvid);
-            if (info && info->is_active() && info->started_by == label) progs.push_back(rvid);
-        }
-        for (int p : progs) programs().abort(p);
-        for (int i = 1; i <= 8; ++i) {
-            const auto& c = core().channel(i);
-            if (c.started_by && *c.started_by == label && c.state != ReactorState::Idle) chans.push_back(i);
-        }
-        for (int id : chans) core().stop_channel(id, false, {});
-        core().alarms().log("warn", "系统", "远程心跳丢失 · 已停止该客户端启动的过程",
-                            client + " · onRemoteLost = stopHeat · 中止程序 " + (progs.empty() ? std::string("无") : join_rv(progs)) +
-                                " · 停止通道 " + (chans.empty() ? std::string("无") : join_rv(chans)),
-                            "control.remoteLostStop");
-        core().emit_notice("warn", "远程 " + client + " 心跳丢失 · 已停止其启动的 " + std::to_string(chans.size()) + " 个通道 / " +
-                                       std::to_string(progs.size()) + " 个程序");
-        return;
-    }
-    core().emit_notice("warn", "远程 " + client + " 宽限期满 · 已回到本地控制 · 设备继续运行（onRemoteLost = keep）");
-}
-
 // ==================== 设置（本地） ====================
 
 void Commands::stir_device_tail(store::SettingKey key, double value, Done done) {
@@ -531,6 +475,15 @@ void Commands::patch_settings(const Source& src, const std::vector<store::Settin
             core().stir_set_rpm(core().stir().rpm());   // 新传动比 / 加减速立即生效（釜转速不变）
     }
     if (stop_changed) log_setting("超压时停止加热", before.settings.stop_heat_on_over_pressure ? "开" : "关", *stop_heat_on_op ? "开" : "关");
+    // 允许远程控制（只可能从触屏改到这里）：同步接口层的开关镜像，记一条醒目的事件
+    if (before.settings.allow_remote_control != after.allow_remote_control) {
+        bool on = after.allow_remote_control;
+        if (d_.remote) d_.remote->set_allowed(on);
+        core().alarms().log(on ? "warn" : "info", "系统", on ? "已允许远程控制" : "已关闭远程控制",
+                            on ? "触屏「设置 → 网络」打开了「允许远程控制」· 同一网络里的电脑现在可以操作这台设备"
+                               : "触屏「设置 → 网络」关闭了「允许远程控制」· 电脑只能查看",
+                            "control.remoteAllowed");
+    }
     auto result = OpResult::done("设置已保存", "ok",
                                  ojson{{"revision", core().settings().revision}, {"changed", changed}, {"stopHeatChanged", stop_changed}});
     result.set_quiet();

@@ -17,8 +17,7 @@ namespace {
 
 struct CRig {
     ctltest::PRig r;
-    ControlArbiter arb;
-    ControlLease lease{arb};
+    RemoteControl remote;
     store::SessionBook sessions;
     std::unique_ptr<Commands> cmd;
     int64_t mono = 0;
@@ -34,15 +33,14 @@ struct CRig {
         d.logger = r.logger.get();
         d.sessions = &sessions;
         d.hw = r.hw.get();
-        d.arbiter = &arb;
-        d.lease = &lease;
+        d.remote = &remote;
+        remote.set_allowed(true);   // 多数用例测守卫本身：开关打开（关着的情况见第一个用例）
         d.mono_ms = [this] { return mono; };
         cmd = std::make_unique<Commands>(d);
     }
-    // 远程持有控制权（autoGrant）
-    Source take_remote(const std::string& token = "tokA", const std::string& client = "PC-1") {
-        lease.request(token, client, mono, true);
-        return Source::remote(token, client);
+    // 远程电脑（开关已开；2026-11-29 起不用申请控制权）
+    Source take_remote(const std::string& address = "10.0.0.5", const std::string& client = "PC-1") {
+        return Source::remote(address, client);
     }
     OpResult wait(std::function<void(Done)> f) {
         OpResult out;
@@ -61,30 +59,36 @@ nlohmann::json t1_steps() {
 
 }  // namespace
 
-TEST(cmd_guards, admit_mode_local_remote_holder_and_mode_remote) {
+TEST(cmd_guards, admit_remote_control_switch) {
     CRig t;
-    Source remote = Source::remote("tokA", "PC-1");
+    t.remote.set_allowed(false);
+    Source remote = Source::remote("10.0.0.5", "PC-1");
+    // 开关关着：远程任何写命令都拒绝——控制类、停止类、记录类一样
     auto r = t.cmd->start_heat(remote, 1, 60);
     CHECK(!r.ok);
-    CHECK_EQ(r.code, std::string("MODE_LOCAL"));
-    CHECK_EQ(r.message, std::string("本地控制中 · 远程只能执行停止类和记录类操作"));
-    // 停止类远程照样能做
+    CHECK_EQ(r.code, std::string("REMOTE_CONTROL_OFF"));
+    CHECK_EQ(r.message, std::string(RemoteControl::kMsgOff));
     auto s = t.wait([&](Done d) { t.cmd->stop_heat(remote, 1, d); });
-    CHECK(s.ok);
-    // 远程持有后：触屏控制类 MODE_REMOTE（warn），另一令牌 NOT_CONTROL_HOLDER
-    Source holder = t.take_remote();
-    auto l = t.cmd->set_setpoint(Source::local(), 1, 80);
-    CHECK_EQ(l.code, std::string("MODE_REMOTE"));
-    CHECK_EQ(l.level, std::string("warn"));
-    CHECK_EQ(l.message, std::string("远程控制中（PC-1）"));
-    CHECK_EQ(t.cmd->set_setpoint(Source::remote("tokB", "PC-2"), 1, 80).code, std::string("NOT_CONTROL_HOLDER"));
-    auto ok = t.cmd->set_setpoint(holder, 1, 80);
+    CHECK_EQ(s.code, std::string("REMOTE_CONTROL_OFF"));
+    auto sa = t.wait([&](Done d) { t.cmd->stop_all(remote, true, d); });
+    CHECK_EQ(sa.code, std::string("REMOTE_CONTROL_OFF"));
+    CHECK_EQ(t.cmd->estop(remote, "x").code, std::string("REMOTE_CONTROL_OFF"));
+    CHECK_EQ(t.cmd->ack_all_alarms(remote).code, std::string("REMOTE_CONTROL_OFF"));
+    // 触屏照常（开关只管电脑）
+    CHECK(t.cmd->set_setpoint(Source::local(), 1, 70).ok);
+    // 打开：任何电脑直接能写，不需要申请；触屏也照样能写（不再有 MODE_REMOTE 独占）
+    t.remote.set_allowed(true);
+    auto ok = t.cmd->set_setpoint(remote, 1, 80);
     CHECK(ok.ok);
     CHECK_EQ(ok.message, std::string("1 号 目标温度已设为 80 ℃"));
     CHECK_EQ(ok.data["tempSpC"].get<int>(), 80);
-    // 远程不能做本机专用的动作
-    CHECK_EQ(t.cmd->set_band_bounds(holder, 90, 190, std::nullopt).code, std::string("NOT_EXPOSED"));
-    CHECK_EQ(t.cmd->start_calib(holder, 1, false, 0, false).code, std::string("NOT_EXPOSED"));
+    CHECK(t.cmd->set_setpoint(Source::remote("10.0.0.6", "PC-2"), 1, 81).ok);
+    CHECK(t.cmd->set_setpoint(Source::local(), 1, 82).ok);
+    auto s2 = t.wait([&](Done d) { t.cmd->stop_heat(remote, 1, d); });
+    CHECK(s2.ok);
+    // 远程不能做本机专用的动作（开关开着也不行）
+    CHECK_EQ(t.cmd->set_band_bounds(remote, 90, 190, std::nullopt).code, std::string("NOT_EXPOSED"));
+    CHECK_EQ(t.cmd->start_calib(remote, 1, false, 0, false).code, std::string("NOT_EXPOSED"));
 }
 
 TEST(cmd_guards, strict_guards_only_for_remote) {
@@ -111,7 +115,7 @@ TEST(cmd_guards, strict_guards_only_for_remote) {
     CHECK(ok.ok && ok.accepted);
     CHECK_EQ(ok.message, std::string("3 号 加热已启动 · 目标 60℃ · 防超调逼近"));
     CHECK(t.r.core->channel(3).started_by && *t.r.core->channel(3).started_by == holder.label());
-    CHECK_EQ(holder.label(), std::string("远程（PC-1 · 令牌 tokA）"));
+    CHECK_EQ(holder.label(), std::string("远程（PC-1 @ 10.0.0.5）"));
     // 通道号越界
     CHECK_EQ(t.cmd->start_heat(holder, 9, 60).code, std::string("CHANNEL_NOT_FOUND"));
     // sp 模式切换：远程加热中拒绝
@@ -215,7 +219,7 @@ TEST(cmd_guards, copy_config_strict_skips_running) {
 
 TEST(cmd_guards, sessions_owner_and_markers) {
     CRig t(true);
-    Source a = Source::remote("tokA", "PC-1"), b = Source::remote("tokB", "PC-2");
+    Source a = Source::remote("10.0.0.5", "PC-1"), b = Source::remote("10.0.0.6", "PC-2");
     auto s = t.cmd->begin_session(a, "T-001", std::string("备注"));
     CHECK(s.ok);
     std::string id = s.data["id"].get<std::string>();
@@ -279,7 +283,6 @@ TEST(cmd_guards, manual_valves_local_gate_and_remote) {
     CHECK_EQ(c.code, std::string("CHANNEL_STATE_INVALID"));   // 触屏关阀同样要先开「手动阀控」（C# LocalManualGate 不分方向）
     auto c2 = t.wait([&](Done d) { t.cmd->set_reactor_valve(holder, 2, false, d); });
     CHECK(c2.ok);
-    t.lease.take_back(t.mono);
     // 本地开阀：没开「手动阀控」→ CHANNEL_STATE_INVALID（warn）
     auto g = t.wait([&](Done d) { t.cmd->set_gas_inlet(Source::local(), 0, true, d); });
     CHECK(!g.ok);
@@ -291,4 +294,27 @@ TEST(cmd_guards, manual_valves_local_gate_and_remote) {
     // 气源开着再开排空：不安全组合拒绝
     auto v = t.wait([&](Done d) { t.cmd->set_vent(Source::local(), true, d); });
     CHECK(!v.ok);
+}
+
+TEST(cmd_guards, allow_remote_control_setting_local_only_and_syncs_switch) {
+    CRig t;
+    t.remote.set_allowed(false);
+    CHECK(!t.r.core->settings().settings.allow_remote_control);   // 缺省关
+    auto set_on = [](bool on) { return [on](store::AppSettings& a) { bool ch = a.allow_remote_control != on; a.allow_remote_control = on; return ch; }; };
+    // 远程改不了（本机专用）——开关开着也不行
+    t.remote.set_allowed(true);
+    OpResult rr = t.wait([&](Done d) { t.cmd->patch_settings(Source::remote("10.0.0.5", "PC"), {}, std::nullopt, set_on(false), std::nullopt, d); });
+    CHECK_EQ(rr.code, std::string("NOT_EXPOSED"));
+    t.remote.set_allowed(false);
+    // 触屏打开 → 设置保存 + 镜像同步 + 记事件
+    OpResult r = t.wait([&](Done d) { t.cmd->patch_settings(Source::local(), {}, std::nullopt, set_on(true), std::nullopt, d); });
+    CHECK(r.ok);
+    CHECK(t.r.core->settings().settings.allow_remote_control);
+    CHECK(t.remote.allowed());
+    t.remote.note_accepted_write("PC", "10.0.0.5", 1);
+    // 触屏关掉 → 镜像同步、「PC 控制中」标记清掉
+    OpResult r2 = t.wait([&](Done d) { t.cmd->patch_settings(Source::local(), {}, std::nullopt, set_on(false), std::nullopt, d); });
+    CHECK(r2.ok);
+    CHECK(!t.remote.allowed());
+    CHECK(!t.remote.controller(2).has_value());
 }

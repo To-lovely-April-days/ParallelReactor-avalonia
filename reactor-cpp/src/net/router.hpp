@@ -32,7 +32,7 @@ struct WsHandlers {
 
 struct RouteOptions {
     RateClass rate = RateClass::Auto;
-    bool no_auth = false;      // 免鉴权（/health）；仍受 CIDR 约束
+    bool no_auth = false;      // 历史标志（/health）：2026-11-29 起 TCP 本来就不鉴权，只留作标记
     bool local_only = false;   // 只在 Unix socket 上存在；TCP 上当作不存在（404，设计文档 §5.2）
 };
 

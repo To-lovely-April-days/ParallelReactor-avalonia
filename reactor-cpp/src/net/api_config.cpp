@@ -147,39 +147,17 @@ ApiConfig parse_api_config(const std::string& text, const std::string& source_na
         get_bool(root, "tls", cfg.tls);
         get_int(root, "httpsPort", cfg.https_port);
         get_opt_str(root, "certPath", cfg.cert_path);
-        if (const json* v = find_ci(root, "allowedCidrs"); v && !v->is_null()) {
-            if (!v->is_array()) type_error("allowedCidrs", "字符串数组");
-            for (auto& e : *v) {
-                if (e.is_null()) continue;
-                if (!e.is_string()) type_error("allowedCidrs", "字符串数组");
-                cfg.allowed_cidrs.push_back(e.get<std::string>());
-            }
+        // 2026-11-29 起不鉴权、没有控制租约：旧的令牌 / 白名单 / 租约字段只认出来、不用，启动时记一条 warn 提醒删掉
+        {
+            static const char* kRetired[] = {"tokens", "allowedCidrs", "heartbeatTimeoutSec", "leaseGraceSec",
+                                             "onRemoteLost", "autoGrantRemote", "controlRequestTimeoutSec"};
+            std::string seen;
+            for (auto k : kRetired)
+                if (const json* v = find_ci(root, k); v && !v->is_null()) seen += (seen.empty() ? "" : "、") + std::string(k);
+            if (!seen.empty())
+                cfg.warnings.push_back("已忽略旧字段 " + seen +
+                                       "（2026-11-29 起 PC 连接不要令牌、没有网段白名单和控制租约；能不能操作只看触屏「设置 → 网络 → 允许远程控制」）");
         }
-        if (const json* v = find_ci(root, "tokens"); v && !v->is_null()) {
-            if (!v->is_array()) type_error("tokens", "数组");
-            for (auto& e : *v) {
-                if (e.is_null()) continue;
-                if (!e.is_object()) type_error("tokens", "对象数组");
-                ApiToken t;
-                get_str(e, "name", t.name);
-                get_str(e, "sha256", t.sha256);
-                std::string role;
-                get_str(e, "role", role);
-                t.role = trim(role).empty() ? "viewer" : lower(trim(role));
-                if (const json* es = find_ci(e, "estop"); es && !es->is_null()) {
-                    if (!es->is_boolean()) type_error("estop", "布尔值或 null");
-                    t.estop = es->get<bool>();
-                }
-                cfg.tokens.push_back(std::move(t));
-            }
-        }
-        get_int(root, "heartbeatTimeoutSec", cfg.heartbeat_timeout_sec);
-        get_int(root, "leaseGraceSec", cfg.lease_grace_sec);
-        std::string policy = cfg.on_remote_lost;
-        if (const json* v = find_ci(root, "onRemoteLost"); v && v->is_null()) policy.clear();
-        else get_str(root, "onRemoteLost", policy);
-        get_bool(root, "autoGrantRemote", cfg.auto_grant_remote);
-        get_int(root, "controlRequestTimeoutSec", cfg.control_request_timeout_sec);
         get_int(root, "writeRateLimitPerSec", cfg.write_rate_limit_per_sec);
         get_int(root, "maxClients", cfg.max_clients);
         get_opt_str(root, "serial", cfg.serial);
@@ -187,19 +165,7 @@ ApiConfig parse_api_config(const std::string& text, const std::string& source_na
         // 修正规则 —— C#: ApiConfig.Load
         if (cfg.max_clients <= 0) cfg.max_clients = 4;
         if (trim(cfg.bind).empty()) cfg.bind = "0.0.0.0";
-        if (cfg.heartbeat_timeout_sec <= 0) cfg.heartbeat_timeout_sec = 10;
-        if (cfg.lease_grace_sec < 0) cfg.lease_grace_sec = 60;
-        if (cfg.control_request_timeout_sec <= 0) cfg.control_request_timeout_sec = 60;
         if (cfg.write_rate_limit_per_sec <= 0) cfg.write_rate_limit_per_sec = 10;
-        static const char* kPolicies[] = {"keep", "stopHeat", "estop"};
-        const char* found = nullptr;
-        for (auto p : kPolicies)
-            if (lower(p) == lower(trim(policy))) found = p;
-        if (!found) {
-            cfg.warnings.push_back("onRemoteLost「" + policy + "」不是 keep / stopHeat / estop · 按 keep");
-            found = "keep";
-        }
-        cfg.on_remote_lost = found;
         cfg.file_found = true;
         return cfg;
     } catch (const std::exception& ex) {
@@ -234,8 +200,6 @@ void apply_api_env(ApiConfig& cfg, const std::function<const char*(const char*)>
         int p = std::stoi(port);
         if (p >= 0 && p <= 65535) cfg.http_port = p;
     }
-    std::string ag = get("PR_API_AUTOGRANT");
-    if (ag == "1" || ag == "true") cfg.auto_grant_remote = true;
 }
 
 }  // namespace reactor::net

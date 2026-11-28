@@ -4,7 +4,7 @@
 用法：
   reactor_busy.py --url http://127.0.0.1:8080 [--token T]      # TCP 入口（旧 C# 程序 / reactord 的 PC 入口）
   reactor_busy.py --unix /run/reactord/hmi.sock                  # reactord 的本机入口（要以 teamhd 身份运行）
-令牌也可以用环境变量 REACTOR_TOKEN 给（避免出现在 ps / shell 历史里）。
+--token 只有旧 C# 程序要（reactord 2026-11-29 起不鉴权，带了也忽略）；也可以用环境变量 REACTOR_TOKEN 给（避免出现在 ps / shell 历史里）。
 
 退出码：0 = 空闲（可以切换）；1 = 有东西在动或带压（不要切换）；3 = 连不上 / 读不懂（无法判断）。
 只发 GET，不改任何状态。只用 Python 标准库（Ubuntu 20.04 自带 python3）。

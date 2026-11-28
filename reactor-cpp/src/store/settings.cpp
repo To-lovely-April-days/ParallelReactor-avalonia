@@ -123,6 +123,7 @@ ojson settings_obj(const AppSettings& s) {
     o["UiKeyboard"] = s.ui_keyboard;
     o["UiPreflightChecklist"] = s.ui_preflight_checklist;
     o["StorageRetentionDays"] = s.storage_retention_days;
+    o["AllowRemoteControl"] = s.allow_remote_control;
     return o;
 }
 
@@ -171,6 +172,9 @@ void read_settings(const json& o, AppSettings& s) {
     if (auto it = o.find("UiPreflightChecklist"); it != o.end() && it->is_boolean()) s.ui_preflight_checklist = it->get<bool>();
     if (auto it = o.find("StorageRetentionDays"); it != o.end() && it->is_number())
         s.storage_retention_days = it->get<double>();
+    // 允许远程控制：只认布尔 true；缺键 / 类型不对一律按关（安全侧）
+    if (auto it = o.find("AllowRemoteControl"); it != o.end() && it->is_boolean()) s.allow_remote_control = it->get<bool>();
+    else s.allow_remote_control = false;
 }
 
 }  // namespace

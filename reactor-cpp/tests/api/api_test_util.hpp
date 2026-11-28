@@ -3,6 +3,7 @@
 #pragma once
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <memory>
@@ -10,6 +11,7 @@
 #include <thread>
 
 #include "api/api_service.hpp"
+#include "common/clock.hpp"
 #include "ctl/ctl_automation.hpp"
 #include "ctl/ctl_clock.hpp"
 #include "ctl/ctl_core.hpp"
@@ -58,6 +60,7 @@ struct ApiRig {
     int port = 0;
     bool tls = true;
     std::shared_ptr<net::TlsCertStore> tls_store;
+    std::atomic<int64_t> wall_skew_ms{0};   // 接口层的墙钟拨快多少（测「PC 控制中」60 s 过期）
 
     explicit ApiRig(std::function<void(net::ApiConfig&)> tweak = {}) {
         char tmpl[] = "/tmp/rapi-XXXXXX";
@@ -86,20 +89,7 @@ struct ApiRig {
         cfg.enabled = true;
         cfg.bind = "127.0.0.1";
         cfg.http_port = 0;
-        cfg.heartbeat_timeout_sec = 2;
-        cfg.lease_grace_sec = 2;
-        cfg.control_request_timeout_sec = 30;
         cfg.write_rate_limit_per_sec = 1000;
-        auto tok = [](const char* name, const char* t, const char* role, std::optional<bool> estop = std::nullopt) {
-            net::ApiToken k;
-            k.name = name;
-            k.sha256 = net::sha256_hex(t);
-            k.role = role;
-            k.estop = estop;
-            return k;
-        };
-        cfg.tokens = {tok("pc1", "optoken", "operator"), tok("pc2", "optoken2", "operator"), tok("adm", "admtoken", "admin"),
-                      tok("view", "viewtoken", "viewer"), tok("stopper", "esttoken", "viewer", true)};
         if (tweak) tweak(cfg);
         tls = cfg.tls;
         if (tls) {
@@ -121,6 +111,7 @@ struct ApiRig {
         apid.config_dir = dir;
         apid.nmcli = {"/nonexistent-nmcli"};
         apid.tls = tls_store;
+        apid.wall_ms = [this] { return reactor::wall_ms() + wall_skew_ms.load(); };
         api = std::make_unique<api::ApiService>(apid);
         core->start();
 
@@ -143,7 +134,6 @@ struct ApiRig {
         for (int i = 0; i < 100 && !core->snapshot(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     ~ApiRig() {
-        api->stop_ticker();
         srv->stop();
         api->stop();
         core->shutdown(true);
@@ -155,9 +145,8 @@ struct ApiRig {
         if (std::system(("rm -rf '" + dir + "'").c_str()) != 0) {}
     }
 
-    // TCP（token 为空 = 不带令牌）或 Unix（unix = true）
-    Resp call(bool unix, const std::string& method, const std::string& path, const std::string& token = "", const std::string& body = "",
-              const std::string& extra = "") {
+    // TCP（PC 入口，不鉴权）或 Unix（unix = true，触屏）
+    Resp call(bool unix, const std::string& method, const std::string& path, const std::string& body = "", const std::string& extra = "") {
         Resp r;
         std::string hdr = extra;
         if (!body.empty()) hdr += "Content-Type: application/json\r\n";
@@ -165,13 +154,13 @@ struct ApiRig {
         if (!unix && tls) {   // PC 入口：HTTPS
             nettest::TlsClient c;
             if (!c.connect(port)) return r;
-            c.send_all(nettest::build(method, path, token, body, hdr));
+            c.send_all(nettest::build(method, path, "", body, hdr));
             std::string buf;
             h = nettest::read_response_io(c.reader(), buf, 15000, method == "HEAD");
         } else {
             int fd = unix ? nettest::connect_unix(sock) : nettest::connect_tcp(port);
             if (fd < 0) return r;
-            nettest::send_all(fd, nettest::build(method, path, token, body, hdr));
+            nettest::send_all(fd, nettest::build(method, path, "", body, hdr));
             std::string buf;
             h = nettest::read_response(fd, buf, 15000, method == "HEAD");
             ::close(fd);
@@ -182,23 +171,40 @@ struct ApiRig {
         r.body = json::parse(h.body, nullptr, false);
         return r;
     }
-    Resp tcp(const std::string& m, const std::string& p, const std::string& tok, const std::string& body = "", const std::string& extra = "") {
-        return call(false, m, p, tok, body, extra);
+    Resp tcp(const std::string& m, const std::string& p, const std::string& body = "", const std::string& extra = "") {
+        return call(false, m, p, body, extra);
     }
     Resp local(const std::string& m, const std::string& p, const std::string& body = "", const std::string& extra = "") {
-        return call(true, m, p, "", body, extra);
+        return call(true, m, p, body, extra);
     }
     static std::string idem(const std::string& k) { return "Idempotency-Key: " + k + "\r\n"; }
-    static std::string lease(const std::string& l) { return "X-Control-Lease: " + l + "\r\n"; }
+    // X-Client-Name：按约定百分号编码 UTF-8
+    static std::string client(const std::string& name) { return "X-Client-Name: " + net::url_encode_component(name) + "\r\n"; }
 
-    // pc1 申请并让触屏允许，返回 leaseId
-    std::string take_control(const std::string& token = "optoken", const std::string& name = "PC-1") {
-        auto r = tcp("POST", "/api/v1/control/request", token, "{\"clientName\":\"" + name + "\"}", idem("req-" + name + std::to_string(rand())));
-        std::string rid = r.body["result"]["requestId"], key = r.body["result"]["requestKey"];
-        local("POST", "/api/v1/control/requests/" + rid + "/grant", "{}");
-        auto q = tcp("GET", "/api/v1/control/requests/" + rid, token, "", "X-Control-Request-Key: " + key + "\r\n");
-        return q.body.value("leaseId", std::string());
+    // PC 入口的 WS（缺省 WSS）；tc 要和 ws 活得一样久
+    bool open_ws(nettest::TlsClient& tc, nettest::WsClient& ws, const std::string& path) {
+        if (!tls) return ws.open(port, path, "");
+        if (!tc.connect(port)) return false;
+        ws.sender = tc.sender();
+        ws.reader = tc.reader();
+        return ws.open_fd(tc.fd, path, "");
     }
+
+    // 触屏（Unix 入口）打开 / 关闭「允许远程控制」；返回 PATCH 的 HTTP 状态
+    int allow_remote(bool on) {
+        auto st = local("GET", "/api/v1/settings");
+        int64_t rev = st.body.value("revision", static_cast<int64_t>(0));
+        auto r = local("PATCH", "/api/v1/settings",
+                       json{{"revision", rev}, {"values", {{"remote.allowRemoteControl", on}}}}.dump());
+        // GET /settings 读的是快照里的设置副本：等下一个控制周期生效
+        if (r.status == 200)
+            for (int i = 0; i < 100; ++i) {
+                if (local("GET", "/api/v1/settings").body["remote"]["allowRemoteControl"] == on) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        return r.status;
+    }
+
 };
 
 template <class F>

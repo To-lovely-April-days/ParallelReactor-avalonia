@@ -38,15 +38,6 @@ namespace {
 
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
-ApiToken mk(const std::string& name, const std::string& plain, const std::string& role, std::optional<bool> estop = std::nullopt) {
-    ApiToken t;
-    t.name = name;
-    t.sha256 = sha256_hex(plain);
-    t.role = role;
-    t.estop = estop;
-    return t;
-}
-
 std::string code_of(const HttpResp& r) {
     try { return json::parse(r.body)["error"]["code"].get<std::string>(); } catch (...) { return ""; }
 }
@@ -83,9 +74,6 @@ struct Fixture {
         { std::ofstream f(file_path, std::ios::binary); f << file_content; }
 
         cfg.enabled = true;
-        cfg.tokens = {mk("viewer", "v-tok", "viewer"), mk("op", "op-tok", "operator"), mk("op2", "op2-tok", "operator"),
-                      mk("admin", "ad-tok", "admin"), mk("rl", "rl-tok", "operator"), mk("hb", "hb-tok", "operator"),
-                      mk("es", "es-tok", "viewer", true), mk("pf", "pf-tok", "viewer"), mk("rd", "rd-tok", "viewer")};
         cfg.write_rate_limit_per_sec = 3;
         cfg.max_clients = 2;
         opt = server_options_from_config(cfg);
@@ -121,15 +109,13 @@ struct Fixture {
         r.get("/api/v1/health", [](const Request&) { return Response::json(200, json{{"ok", true}}); },
               RouteOptions{RateClass::None, true, false});
         r.get("/api/v1/echo", [](const Request& q) {
-            return Response::json(200, json{{"name", q.auth.name}, {"role", role_name(q.auth.role)}, {"local", q.auth.local},
+            return Response::json(200, json{{"name", q.auth.name}, {"ok", q.auth.ok}, {"local", q.auth.local}, {"secure", q.peer.secure},
                                             {"uid", q.peer.uid}, {"pid", q.peer.pid}, {"ip", q.peer.ip_text},
                                             {"q", q.query_param("q")}, {"path", q.path}});
         });
         r.post("/api/v1/echo", [](const Request& q) { return Response::text(200, q.body); });
         r.put("/api/v1/channels/{id}/valve", [](const Request& q) { return Response::json(200, json{{"id", q.param("id")}}); });
         r.post("/api/v1/estop", [](const Request&) { return Response::json(202, json{{"ok", true}}); }, RouteOptions{RateClass::Estop});
-        r.post("/api/v1/control/heartbeat", [](const Request&) { return Response::json(200, json{{"ok", true}}); },
-               RouteOptions{RateClass::Heartbeat});
         r.get("/api/v1/preflight", [](const Request&) { return Response::json(200, json{{"ok", true}}); },
               RouteOptions{RateClass::Preflight});
         r.get("/api/v1/files/data", [this](const Request& q) { return file_response(q, file_path, "text/csv; charset=utf-8", "data.csv"); },
@@ -185,7 +171,7 @@ struct Fixture {
                 RouteOptions{RateClass::Auto, false, true});
         WsHandlers h;
         h.on_open = [this](const WsSessionPtr& s, const Request&) {
-            s->send(json{{"type", "hello"}, {"client", s->auth().name}, {"local", s->auth().local}}.dump());
+            s->send(json{{"type", "hello"}, {"client", s->auth().name}, {"local", s->auth().local}, {"id", s->id()}}.dump());
             std::lock_guard<std::mutex> lk(mu);
             opened.push_back(s);
         };
@@ -224,100 +210,69 @@ struct Fixture {
 
 }  // namespace
 
-// ———————— 鉴权 / 网关 ————————
+// ———————— 网关（2026-11-29 起不鉴权）————————
 
-TEST(net_server, auth_basics) {
+TEST(net_server, no_auth_remote_identity) {
     Fixture f;
     auto h = nettest::request(f.port, "GET", "/api/v1/health");
     CHECK_EQ(h.status, 200);
-    auto r = nettest::request(f.port, "GET", "/api/v1/echo");
-    CHECK_EQ(r.status, 401);
-    CHECK_EQ(code_of(r), std::string("UNAUTHORIZED"));
-    CHECK_EQ(r.h("www-authenticate"), std::string("Bearer"));
-    CHECK_EQ(r.h("content-type"), std::string("application/json; charset=utf-8"));
-    CHECK_EQ(nettest::request(f.port, "GET", "/api/v1/echo", "wrong").status, 401);
-    auto at = nettest::request(f.port, "GET", "/api/v1/echo?access_token=op-tok", "op-tok");
-    CHECK_EQ(at.status, 401);
-    CHECK(json::parse(at.body)["error"]["message"].get<std::string>().find("access_token") != std::string::npos);
-    auto ok = nettest::request(f.port, "GET", "/api/v1/echo?q=%E6%B8%A9%E5%BA%A6", "op-tok");
+    // 没有任何凭据也能访问；身份 = remote
+    auto ok = nettest::request(f.port, "GET", "/api/v1/echo?q=%E6%B8%A9%E5%BA%A6");
     CHECK_EQ(ok.status, 200);
+    CHECK_EQ(ok.h("content-type"), std::string("application/json; charset=utf-8"));
     auto j = json::parse(ok.body);
-    CHECK(j["name"] == "op");
-    CHECK(j["role"] == "operator");
+    CHECK(j["name"] == "remote");
+    CHECK(j["ok"] == true);
     CHECK(j["local"] == false);
+    CHECK(j["secure"] == false);   // 本夹具没开 TLS
     CHECK(j["q"] == "温度");
     CHECK(j["ip"] == "127.0.0.1");
-    CHECK(f.audit_has("接口鉴权失败"));
-    CHECK(f.srv->stats().auth_failures.load() >= 2);
+    // 旧 PC 端带的 Authorization（随便什么）/ ?access_token= 一律忽略，不再 401
+    CHECK_EQ(nettest::request(f.port, "GET", "/api/v1/echo", "whatever").status, 200);
+    CHECK_EQ(nettest::request(f.port, "GET", "/api/v1/echo?access_token=x").status, 200);
+    // 写方法网关也放行（能不能写由 api 层按「允许远程控制」判，见 tests/api）
+    CHECK_EQ(nettest::request(f.port, "POST", "/api/v1/echo", "", "x").status, 200);
+    CHECK_EQ(f.srv->stats().auth_failures.load(), 0);
 }
 
 TEST(net_server, prefix_404_405_params) {
     Fixture f;
-    auto p = nettest::request(f.port, "GET", "/other", "op-tok");
+    auto p = nettest::request(f.port, "GET", "/other", "");
     CHECK_EQ(p.status, 404);
     CHECK(p.body.find("接口前缀为 /api/v1") != std::string::npos);
-    auto n = nettest::request(f.port, "GET", "/api/v1/nothing", "op-tok");
+    auto n = nettest::request(f.port, "GET", "/api/v1/nothing", "");
     CHECK_EQ(n.status, 404);
     CHECK(n.body.find("没有这个端点") != std::string::npos);
-    CHECK_EQ(nettest::request(f.port, "GET", "/api/v1/nothing").status, 401);   // 未知路径也先鉴权
-    auto m = nettest::request(f.port, "DELETE", "/api/v1/echo", "op-tok");
+    auto m = nettest::request(f.port, "DELETE", "/api/v1/echo", "");
     CHECK_EQ(m.status, 405);
     CHECK_EQ(m.h("allow"), std::string("GET, HEAD, POST"));
-    auto v = nettest::request(f.port, "PUT", "/api/v1/channels/7/valve", "op-tok", "{\"open\":true}");
+    auto v = nettest::request(f.port, "PUT", "/api/v1/channels/7/valve", "", "{\"open\":true}");
     CHECK_EQ(v.status, 200);
     CHECK(json::parse(v.body)["id"] == "7");
     // local_only 路由在 TCP 上 = 404
-    CHECK_EQ(nettest::request(f.port, "PATCH", "/api/v1/settings", "ad-tok", "{}").status, 404);
+    CHECK_EQ(nettest::request(f.port, "PATCH", "/api/v1/settings", "", "{}").status, 404);
 }
 
 TEST(net_server, method_mismatch_as_404_option) {
     Fixture f([](ApiConfig&, ServerOptions& o) { o.method_mismatch_as_404 = true; });
-    auto m = nettest::request(f.port, "DELETE", "/api/v1/echo", "op-tok");
+    auto m = nettest::request(f.port, "DELETE", "/api/v1/echo", "");
     CHECK_EQ(m.status, 404);
     CHECK(m.body.find("没有这个端点") != std::string::npos);
-}
-
-TEST(net_server, cidr_rejects_and_closes) {
-    Fixture f([](ApiConfig& c, ServerOptions&) { c.allowed_cidrs = {"10.0.0.0/8", "bogus"}; });
-    auto r = nettest::request(f.port, "GET", "/api/v1/health");
-    CHECK_EQ(r.status, 403);
-    CHECK_EQ(code_of(r), std::string("IP_NOT_ALLOWED"));
-    CHECK(r.body.find("127.0.0.1 不在允许的网段内") != std::string::npos);
-    CHECK(r.closed);
-    CHECK(f.audit_has("接口白名单含无效条目"));
-    CHECK(f.audit_has("bogus"));
 }
 
 TEST(net_server, ipv6_dual_stack_loopback) {
     Fixture f([](ApiConfig&, ServerOptions& o) { o.tcp_bind = "::"; });
     int fd6 = nettest::connect_tcp(f.port, "::1");
     if (fd6 < 0) { std::printf("  (本机无 IPv6，跳过)\n"); return; }
-    nettest::send_all(fd6, nettest::build("GET", "/api/v1/echo", "op-tok"));
+    nettest::send_all(fd6, nettest::build("GET", "/api/v1/echo", ""));
     std::string buf;
     auto r = nettest::read_response(fd6, buf);
     ::close(fd6);
     CHECK_EQ(r.status, 200);
     CHECK(json::parse(r.body)["ip"] == "::1");
-    auto r4 = nettest::request(f.port, "GET", "/api/v1/echo", "op-tok");   // IPv4 经双栈 = ::ffff:127.0.0.1 → 按 IPv4 回环
+    auto r4 = nettest::request(f.port, "GET", "/api/v1/echo", "");   // IPv4 经双栈 = ::ffff:127.0.0.1 → 按 IPv4 回环
     CHECK_EQ(r4.status, 200);
     CHECK(json::parse(r4.body)["ip"] == "127.0.0.1");
-}
-
-TEST(net_server, auth_failure_limiter) {
-    Fixture f;
-    int fd = nettest::connect_tcp(f.port);
-    std::string buf;
-    int n429 = 0, n401 = 0;
-    for (int i = 0; i < 12; ++i) {
-        nettest::send_all(fd, nettest::build("GET", "/api/v1/echo", "bad"));
-        auto r = nettest::read_response(fd, buf);
-        if (r.status == 401) ++n401;
-        if (r.status == 429) { ++n429; CHECK_EQ(r.h("retry-after"), std::string("1")); }
-    }
-    ::close(fd);
-    CHECK_EQ(n401, 10);
-    CHECK_EQ(n429, 2);
-    CHECK_EQ(nettest::request(f.port, "GET", "/api/v1/echo", "op-tok").status, 200);   // 有效令牌不受影响
 }
 
 // ———————— 限流 ————————
@@ -343,17 +298,29 @@ int burst(int port, int n, const std::string& method, const std::string& path, c
 
 TEST(net_server, rate_limit_partitions) {
     Fixture f;
+    // 按对端地址计数（2026-11-29 起没有令牌）；全局读 50/s 也按地址算，所以各分区之间隔开一个窗口
     std::string ra;
-    CHECK_EQ(burst(f.port, 6, "POST", "/api/v1/estop", "es-tok", &ra), 1);          // 5/s
+    CHECK_EQ(burst(f.port, 6, "POST", "/api/v1/estop", "", &ra), 1);          // 5/s
     CHECK_EQ(ra, std::string("1"));
-    CHECK_EQ(burst(f.port, 12, "POST", "/api/v1/control/heartbeat", "hb-tok"), 2);  // 10/s
-    CHECK_EQ(burst(f.port, 3, "GET", "/api/v1/preflight", "pf-tok"), 1);            // 2/s
-    CHECK_EQ(burst(f.port, 5, "POST", "/api/v1/echo", "rl-tok"), 2);                // writeRateLimitPerSec = 3
-    CHECK_EQ(burst(f.port, 55, "GET", "/api/v1/echo", "rd-tok"), 5);                // 读 50/s
+    sleep_ms(1100);
+    CHECK_EQ(burst(f.port, 3, "GET", "/api/v1/preflight", ""), 1);            // 2/s
+    sleep_ms(1100);
+    CHECK_EQ(burst(f.port, 5, "POST", "/api/v1/echo", ""), 2);                // writeRateLimitPerSec = 3
+    sleep_ms(1100);
+    CHECK_EQ(burst(f.port, 55, "GET", "/api/v1/echo", ""), 5);                // 读 50/s
     // /health 不限
     CHECK_EQ(burst(f.port, 60, "GET", "/api/v1/health", ""), 0);
-    // 分区按令牌：别的令牌不受影响
-    CHECK_EQ(nettest::request(f.port, "POST", "/api/v1/echo", "op-tok", "x").status, 200);
+    // Unix 入口（触屏）不限流
+    sleep_ms(1100);
+    int fd = nettest::connect_unix(f.sock);
+    std::string buf;
+    int limited = 0;
+    for (int i = 0; i < 20; ++i) {
+        nettest::send_all(fd, nettest::build("POST", "/api/v1/echo", "", "{}"));
+        if (nettest::read_response(fd, buf).status == 429) ++limited;
+    }
+    ::close(fd);
+    CHECK_EQ(limited, 0);
 }
 
 TEST(net_server, download_concurrency) {
@@ -363,14 +330,14 @@ TEST(net_server, download_concurrency) {
     for (int i = 0; i < 3; ++i)
         ts.emplace_back([&, i] {
             sleep_ms(i * 30);
-            auto r = nettest::request(f.port, "GET", "/api/v1/slow-download", i == 2 ? "op2-tok" : "op-tok");
+            auto r = nettest::request(f.port, "GET", "/api/v1/slow-download", i == 2 ? "" : "");
             if (r.status == 200) ++ok;
             if (r.status == 429 && code_of(r) == "DOWNLOAD_BUSY") ++busy;
         });
     for (auto& t : ts) t.join();
     CHECK_EQ(ok.load(), 2);
     CHECK_EQ(busy.load(), 1);
-    CHECK_EQ(nettest::request(f.port, "GET", "/api/v1/slow-download", "op-tok").status, 200);   // 许可已归还
+    CHECK_EQ(nettest::request(f.port, "GET", "/api/v1/slow-download", "").status, 200);   // 许可已归还
 }
 
 // ———————— HTTP 细节 ————————
@@ -378,7 +345,7 @@ TEST(net_server, download_concurrency) {
 TEST(net_server, keepalive_pipelining_chunked_body_limits) {
     Fixture f;
     int fd = nettest::connect_tcp(f.port);
-    std::string two = nettest::build("GET", "/api/v1/echo?q=1", "op-tok") + nettest::build("GET", "/api/v1/echo?q=2", "op-tok");
+    std::string two = nettest::build("GET", "/api/v1/echo?q=1", "") + nettest::build("GET", "/api/v1/echo?q=2", "");
     nettest::send_all(fd, two);
     std::string buf;
     auto a = nettest::read_response(fd, buf);
@@ -386,12 +353,12 @@ TEST(net_server, keepalive_pipelining_chunked_body_limits) {
     CHECK(json::parse(a.body)["q"] == "1");
     CHECK(json::parse(b.body)["q"] == "2");
     // chunked 请求正文
-    nettest::send_all(fd, "POST /api/v1/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer op-tok\r\nTransfer-Encoding: chunked\r\n\r\n"
+    nettest::send_all(fd, "POST /api/v1/echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
                           "3\r\nabc\r\n4\r\ndefg\r\n0\r\n\r\n");
     auto c = nettest::read_response(fd, buf);
     CHECK_EQ(c.body, std::string("abcdefg"));
     // Expect: 100-continue
-    nettest::send_all(fd, "POST /api/v1/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer op-tok\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n");
+    nettest::send_all(fd, "POST /api/v1/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n");
     auto cont = nettest::read_response(fd, buf);
     CHECK_EQ(cont.status, 100);
     nettest::send_all(fd, "hi");
@@ -399,11 +366,11 @@ TEST(net_server, keepalive_pipelining_chunked_body_limits) {
     CHECK_EQ(d.body, std::string("hi"));
     ::close(fd);
     // 正文超 64 KB → 413 并断开
-    auto big = nettest::request(f.port, "POST", "/api/v1/echo", "op-tok", std::string(70 * 1024, 'x'));
+    auto big = nettest::request(f.port, "POST", "/api/v1/echo", "", std::string(70 * 1024, 'x'));
     CHECK_EQ(big.status, 413);
     CHECK(big.closed);
     // Connection: close
-    auto cl = nettest::request(f.port, "GET", "/api/v1/echo", "op-tok", "", "Connection: close\r\n");
+    auto cl = nettest::request(f.port, "GET", "/api/v1/echo", "", "", "Connection: close\r\n");
     CHECK(cl.closed);
     CHECK_EQ(cl.h("connection"), std::string("close"));
     // 垃圾请求行 → 400 并断开
@@ -417,77 +384,82 @@ TEST(net_server, keepalive_pipelining_chunked_body_limits) {
 
 TEST(net_server, deferred_forget_throw) {
     Fixture f;
-    auto d = nettest::request(f.port, "GET", "/api/v1/deferred", "op-tok");
+    auto d = nettest::request(f.port, "GET", "/api/v1/deferred", "");
     CHECK_EQ(d.status, 200);
     CHECK(json::parse(d.body)["late"] == true);
-    auto fg = nettest::request(f.port, "GET", "/api/v1/forget", "op-tok");
+    auto fg = nettest::request(f.port, "GET", "/api/v1/forget", "");
     CHECK_EQ(fg.status, 500);
     CHECK(fg.body.find("处理器未返回响应") != std::string::npos);
-    auto th = nettest::request(f.port, "GET", "/api/v1/throw", "op-tok");
+    auto th = nettest::request(f.port, "GET", "/api/v1/throw", "");
     CHECK_EQ(th.status, 500);
     CHECK(th.body.find("boom") != std::string::npos);
 }
 
 TEST(net_server, file_range_head_etag) {
     Fixture f;
-    auto full = nettest::request(f.port, "GET", "/api/v1/files/data", "op-tok");
+    auto full = nettest::request(f.port, "GET", "/api/v1/files/data", "");
     CHECK_EQ(full.status, 200);
     CHECK(full.body == f.file_content);
     std::string etag = full.h("etag");
     CHECK(etag.rfind("W/\"", 0) == 0);
-    auto part = nettest::request(f.port, "GET", "/api/v1/files/data", "op-tok", "", "Range: bytes=100-199\r\n");
+    auto part = nettest::request(f.port, "GET", "/api/v1/files/data", "", "", "Range: bytes=100-199\r\n");
     CHECK_EQ(part.status, 206);
     CHECK(part.body == f.file_content.substr(100, 100));
     CHECK_EQ(part.h("content-range"), std::string("bytes 100-199/5000"));
-    auto head = nettest::request(f.port, "HEAD", "/api/v1/files/data", "op-tok");
+    auto head = nettest::request(f.port, "HEAD", "/api/v1/files/data", "");
     CHECK_EQ(head.status, 200);
     CHECK_EQ(head.h("content-length"), std::string("5000"));
     CHECK(head.body.empty());
-    auto nm = nettest::request(f.port, "GET", "/api/v1/files/data", "op-tok", "", "If-None-Match: " + etag + "\r\n");
+    auto nm = nettest::request(f.port, "GET", "/api/v1/files/data", "", "", "If-None-Match: " + etag + "\r\n");
     CHECK_EQ(nm.status, 304);
-    auto bad = nettest::request(f.port, "GET", "/api/v1/files/data", "op-tok", "", "Range: bytes=9000-\r\n");
+    auto bad = nettest::request(f.port, "GET", "/api/v1/files/data", "", "", "Range: bytes=9000-\r\n");
     CHECK_EQ(bad.status, 416);
 }
 
 TEST(net_server, streaming_chunked_csv) {
     Fixture f;
-    auto r = nettest::request(f.port, "GET", "/api/v1/telemetry", "op-tok");
+    auto r = nettest::request(f.port, "GET", "/api/v1/telemetry", "");
     CHECK_EQ(r.status, 200);
     CHECK_EQ(r.h("transfer-encoding"), std::string("chunked"));
     std::string expect;
     for (int i = 0; i < 20000; ++i) expect += "2026-11-26 08:00:00," + std::to_string(i) + ",123.45,67.89,0,0,0,0,0,0,0,0\n";
     CHECK_EQ(r.body.size(), expect.size());
     CHECK(r.body == expect);
-    auto fx = nettest::request(f.port, "GET", "/api/v1/fixed-stream", "op-tok");
+    auto fx = nettest::request(f.port, "GET", "/api/v1/fixed-stream", "");
     CHECK_EQ(fx.h("content-length"), std::string("10"));
     CHECK_EQ(fx.body, std::string("0123456789"));
 }
 
 TEST(net_server, idempotency_flow) {
-    Fixture f;
+    Fixture f([](ApiConfig& c, ServerOptions&) { c.write_rate_limit_per_sec = 100; });
     std::string key = "Idempotency-Key: k-123\r\n";
-    auto a = nettest::request(f.port, "POST", "/api/v1/run", "op-tok", "{\"x\":1}", key);
+    auto a = nettest::request(f.port, "POST", "/api/v1/run", "", "{\"x\":1}", key);
     CHECK_EQ(a.status, 202);
     CHECK(json::parse(a.body)["n"] == 1);
     CHECK(a.h("idempotent-replay").empty());
-    auto b = nettest::request(f.port, "POST", "/api/v1/run", "op-tok", "{\"x\":1}", key);
+    auto b = nettest::request(f.port, "POST", "/api/v1/run", "", "{\"x\":1}", key);
     CHECK_EQ(b.status, 202);
     CHECK_EQ(b.body, a.body);
     CHECK_EQ(b.h("idempotent-replay"), std::string("true"));
     CHECK_EQ(f.run_count.load(), 1);
-    auto c = nettest::request(f.port, "POST", "/api/v1/run", "op-tok", "{\"x\":2}", key);
+    auto c = nettest::request(f.port, "POST", "/api/v1/run", "", "{\"x\":2}", key);
     CHECK_EQ(c.status, 409);
     CHECK_EQ(code_of(c), std::string("IDEMPOTENCY_MISMATCH"));
-    auto d = nettest::request(f.port, "POST", "/api/v1/run", "op2-tok", "{\"x\":1}", key);   // 另一令牌：独立
+    // 另一个来源（Unix 入口，身份 local）：同键互不影响
+    int ufd = nettest::connect_unix(f.sock);
+    nettest::send_all(ufd, nettest::build("POST", "/api/v1/run", "", "{\"x\":1}", key));
+    std::string ubuf;
+    auto d = nettest::read_response(ufd, ubuf);
+    ::close(ufd);
     CHECK_EQ(d.status, 202);
     CHECK(json::parse(d.body)["n"] == 2);
-    CHECK_EQ(nettest::request(f.port, "POST", "/api/v1/run", "op2-tok", "{}").status, 428);   // op-tok 已用满 3 次/秒
-    CHECK_EQ(nettest::request(f.port, "POST", "/api/v1/run", "op2-tok", "{}", "Idempotency-Key: " + std::string(129, 'k') + "\r\n").status, 400);
+    CHECK_EQ(nettest::request(f.port, "POST", "/api/v1/run", "", "{}").status, 428);
+    CHECK_EQ(nettest::request(f.port, "POST", "/api/v1/run", "", "{}", "Idempotency-Key: " + std::string(129, 'k') + "\r\n").status, 400);
     // 同键并发：第二个等第一个完成后重放
     HttpResp s1, s2;
-    std::thread t1([&] { s1 = nettest::request(f.port, "POST", "/api/v1/run", "ad-tok", "{\"slow\":1}", "Idempotency-Key: c\r\n"); });
+    std::thread t1([&] { s1 = nettest::request(f.port, "POST", "/api/v1/run", "", "{\"slow\":1}", "Idempotency-Key: c\r\n"); });
     sleep_ms(80);
-    s2 = nettest::request(f.port, "POST", "/api/v1/run", "ad-tok", "{\"slow\":1}", "Idempotency-Key: c\r\n");
+    s2 = nettest::request(f.port, "POST", "/api/v1/run", "", "{\"slow\":1}", "Idempotency-Key: c\r\n");
     t1.join();
     CHECK_EQ(s1.status, 202);
     CHECK_EQ(s2.status, 202);
@@ -511,7 +483,7 @@ TEST(net_server, unix_socket_local_identity) {
     auto j = json::parse(r.body);
     CHECK(j["local"] == true);
     CHECK(j["name"] == "local");
-    CHECK(j["role"] == "admin");
+    CHECK(j["ok"] == true);
     CHECK(j["uid"] == static_cast<int64_t>(getuid()));
     CHECK(j["pid"] == static_cast<int64_t>(getpid()));
     nettest::send_all(fd, nettest::build("PATCH", "/api/v1/settings", "", "{}"));
@@ -588,13 +560,13 @@ TEST(net_server, unix_uid_allowlist_and_stale_socket) {
 TEST(net_server, ws_handshake_messages_close) {
     Fixture f;
     nettest::WsClient c;
-    CHECK(c.open(f.port, "/api/v1/ws", "op-tok"));
+    CHECK(c.open(f.port, "/api/v1/ws", ""));
     CHECK_EQ(c.handshake.h("sec-websocket-accept"), std::string("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
     std::string m;
     CHECK(c.next_text(m));
     auto hello = json::parse(m);
     CHECK(hello["type"] == "hello");   // hello 一定是第一条
-    CHECK(hello["client"] == "op");
+    CHECK(hello["client"] == "remote");   // 不鉴权：TCP 身份统一是 remote
     c.send_text("abc");
     CHECK(c.next_text(m));
     CHECK_EQ(m, std::string("echo:abc"));
@@ -632,7 +604,7 @@ TEST(net_server, ws_server_close_and_errors) {
     Fixture f;
     {
         nettest::WsClient c;
-        CHECK(c.open(f.port, "/api/v1/ws", "op-tok"));
+        CHECK(c.open(f.port, "/api/v1/ws", ""));
         std::string m;
         c.next_text(m);
         c.send_text("bye");
@@ -645,7 +617,7 @@ TEST(net_server, ws_server_close_and_errors) {
     {
         // 入站超过 64 KB → 1009
         nettest::WsClient c;
-        CHECK(c.open(f.port, "/api/v1/ws", "op-tok"));
+        CHECK(c.open(f.port, "/api/v1/ws", ""));
         std::string m;
         c.next_text(m);
         c.send_text(std::string(65 * 1024, 'x'));
@@ -656,22 +628,21 @@ TEST(net_server, ws_server_close_and_errors) {
     {
         // 未加掩码 → 1002
         nettest::WsClient c;
-        CHECK(c.open(f.port, "/api/v1/ws", "op-tok"));
+        CHECK(c.open(f.port, "/api/v1/ws", ""));
         std::string m;
         c.next_text(m);
         c.send_frame(ws::kText, "x", true, false);
         CHECK_EQ(c.wait_close(), 1002);
     }
-    // 不带令牌 → 401；非升级请求 → 400；版本不对 → 400
+    // 不带任何凭据也能升级（2026-11-29 起不鉴权）；非升级请求 → 400；版本不对 → 400
     {
         nettest::WsClient c;
-        CHECK(!c.open(f.port, "/api/v1/ws", ""));
-        CHECK_EQ(c.status, 401);
+        CHECK(c.open(f.port, "/api/v1/ws", ""));
     }
-    auto plain = nettest::request(f.port, "GET", "/api/v1/ws", "op-tok");
+    auto plain = nettest::request(f.port, "GET", "/api/v1/ws", "");
     CHECK_EQ(plain.status, 400);
     CHECK(plain.body.find("此路径只接受 WebSocket 升级请求") != std::string::npos);
-    auto badv = nettest::request(f.port, "GET", "/api/v1/ws", "op-tok", "",
+    auto badv = nettest::request(f.port, "GET", "/api/v1/ws", "", "",
                                  "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 8\r\n");
     CHECK_EQ(badv.status, 400);
     CHECK_EQ(badv.h("sec-websocket-version"), std::string("13"));
@@ -680,9 +651,9 @@ TEST(net_server, ws_server_close_and_errors) {
 TEST(net_server, ws_max_clients_and_broadcast) {
     Fixture f;   // maxClients = 2
     nettest::WsClient a, b, c;
-    CHECK(a.open(f.port, "/api/v1/ws", "op-tok"));
-    CHECK(b.open(f.port, "/api/v1/ws", "v-tok"));
-    CHECK(!c.open(f.port, "/api/v1/ws", "op-tok"));
+    CHECK(a.open(f.port, "/api/v1/ws", ""));
+    CHECK(b.open(f.port, "/api/v1/ws", ""));
+    CHECK(!c.open(f.port, "/api/v1/ws", ""));
     CHECK_EQ(c.status, 503);
     CHECK_EQ(code_of(c.handshake), std::string("TOO_MANY_CLIENTS"));
     std::string m;
@@ -692,8 +663,13 @@ TEST(net_server, ws_max_clients_and_broadcast) {
     CHECK(a.next_text(m));
     CHECK_EQ(m, std::string("{\"type\":\"probe\"}"));
     CHECK(b.next_text(m));
-    // 过滤：只发给 viewer
-    size_t n = f.srv->ws_broadcast("only-viewer", WsQueue::Telemetry, [](const WsSession& s) { return s.auth().name == "viewer"; });
+    // 过滤：只发给 b（按连接 id）
+    uint64_t bid = 0;
+    {
+        std::lock_guard<std::mutex> lk(f.mu);
+        if (f.opened.size() >= 2) bid = f.opened[1]->id();
+    }
+    size_t n = f.srv->ws_broadcast("only-viewer", WsQueue::Telemetry, [bid](const WsSession& s) { return s.id() == bid; });
     CHECK_EQ(n, size_t(1));
     CHECK(b.next_text(m));
     CHECK_EQ(m, std::string("only-viewer"));
@@ -708,14 +684,14 @@ TEST(net_server, ws_max_clients_and_broadcast) {
     a.close_fd();
     CHECK(wait_until([&] {
         nettest::WsClient d;
-        return d.open(f.port, "/api/v1/ws", "op-tok");
+        return d.open(f.port, "/api/v1/ws", "");
     }));
 }
 
 TEST(net_server, ws_event_overflow_closes_1008) {
     Fixture f([](ApiConfig&, ServerOptions& o) { o.ws_event_queue = 20; });
     nettest::WsClient c;
-    CHECK(c.open(f.port, "/api/v1/ws", "op-tok"));
+    CHECK(c.open(f.port, "/api/v1/ws", ""));
     std::string m;
     c.next_text(m);
     c.send_text("flood");   // 400 × 64 KB，客户端先不读
@@ -728,7 +704,7 @@ TEST(net_server, ws_event_overflow_closes_1008) {
 TEST(net_server, ws_telemetry_drops_oldest) {
     Fixture f([](ApiConfig&, ServerOptions& o) { o.ws_telemetry_queue = 5; });
     nettest::WsClient c;
-    CHECK(c.open(f.port, "/api/v1/ws", "op-tok"));
+    CHECK(c.open(f.port, "/api/v1/ws", ""));
     std::string m;
     c.next_text(m);
     c.send_text("tele");   // 100 × 64 KB 遥测，客户端先不读
@@ -746,7 +722,7 @@ TEST(net_server, ws_telemetry_drops_oldest) {
 TEST(net_server, ws_send_timeout) {
     Fixture f([](ApiConfig&, ServerOptions& o) { o.ws_send_timeout_ms = 500; });
     nettest::WsClient c;
-    CHECK(c.open(f.port, "/api/v1/ws", "op-tok"));
+    CHECK(c.open(f.port, "/api/v1/ws", ""));
     std::string m;
     c.next_text(m);
     c.send_text("huge");   // 16 MB 单条消息，客户端不读 → 发不完
@@ -755,25 +731,10 @@ TEST(net_server, ws_send_timeout) {
     CHECK_EQ(f.last_close().first, 1008);
 }
 
-TEST(net_server, ws_token_revocation) {
-    Fixture f;
-    nettest::WsClient c;
-    CHECK(c.open(f.port, "/api/v1/ws", "op-tok"));
-    std::string m;
-    c.next_text(m);
-    ApiConfig cfg2 = f.cfg;
-    cfg2.tokens.erase(std::remove_if(cfg2.tokens.begin(), cfg2.tokens.end(), [](const ApiToken& t) { return t.name == "op"; }),
-                      cfg2.tokens.end());
-    f.srv->update_config(cfg2);
-    CHECK_EQ(c.wait_close(), 1008);
-    CHECK_EQ(nettest::request(f.port, "GET", "/api/v1/echo", "op-tok").status, 401);
-    CHECK_EQ(nettest::request(f.port, "GET", "/api/v1/echo", "op2-tok").status, 200);
-}
-
 TEST(net_server, stop_closes_ws_and_calls_on_close) {
     auto f = std::make_unique<Fixture>();
     nettest::WsClient c;
-    CHECK(c.open(f->port, "/api/v1/ws", "op-tok"));
+    CHECK(c.open(f->port, "/api/v1/ws", ""));
     std::string m;
     c.next_text(m);
     f->srv->stop();

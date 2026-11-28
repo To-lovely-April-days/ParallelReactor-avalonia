@@ -1,4 +1,4 @@
-// 命令来源：触屏（本地，Unix socket）或远程客户端（TCP + 令牌）。C#: Commands/CommandSource.cs、Commands/CommandPolicy.cs
+// 命令来源：触屏（本地，Unix socket）或远程电脑（TCP，不鉴权；2026-11-29 起没有令牌）。C#: Commands/CommandSource.cs、Commands/CommandPolicy.cs
 // 纯值类型，任意线程可用。
 #pragma once
 #include <string>
@@ -8,24 +8,25 @@ namespace reactor::cmd {
 struct Source {
     enum class Kind { Local, Remote };
     Kind kind = Kind::Local;
-    std::string client_id;    // 远程：令牌名（身份；仲裁器的 HolderClientId）
-    std::string client_name;  // 远程：申请控制权时的客户端名（自报，已清洗）
+    std::string client_id;    // 远程：对端地址（IP 文本）
+    std::string client_name;  // 远程：X-Client-Name 自报的名字（已清洗，可能为空）
 
     static Source local() { return Source{}; }
-    static Source remote(std::string id, std::string name) {
+    static Source remote(std::string address, std::string name) {
         Source s;
         s.kind = Kind::Remote;
-        s.client_id = std::move(id);
+        s.client_id = std::move(address);
         s.client_name = std::move(name);
         return s;
     }
     bool is_remote() const { return kind == Kind::Remote; }
 
-    // C# CommandSource.Label：「远程（PC-1 · 令牌 op）」/「远程（op）」/「触屏」
+    // 「远程（HTLab Helm · 实验室电脑 @ 192.168.1.20）」/「远程（192.168.1.20）」/「触屏」
     std::string label() const {
         if (!is_remote()) return "触屏";
-        if (!client_id.empty() && client_id != client_name) return "远程（" + client_name + " · 令牌 " + client_id + "）";
-        return "远程（" + client_name + "）";
+        if (client_name.empty()) return "远程（" + (client_id.empty() ? std::string("未知地址") : client_id) + "）";
+        if (client_id.empty() || client_id == client_name) return "远程（" + client_name + "）";
+        return "远程（" + client_name + " @ " + client_id + "）";
     }
 };
 

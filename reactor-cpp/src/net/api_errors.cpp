@@ -7,7 +7,10 @@ int status_of(const std::string& c) {
     // C#: Contracts/ParallelReactor.Contracts/Api/ApiErrorStatus.cs
     if (c == codes::kBadRequest) return 400;
     if (c == codes::kUnauthorized) return 401;
-    if (c == codes::kForbiddenRole || c == codes::kIpNotAllowed || c == codes::kNotExposed || c == codes::kSessionNotOwner) return 403;
+    if (c == codes::kForbiddenRole || c == codes::kIpNotAllowed || c == codes::kNotExposed || c == codes::kSessionNotOwner ||
+        c == codes::kRemoteControlOff)
+        return 403;
+    if (c == codes::kGone) return 410;
     if (c == codes::kNotFound || c == codes::kChannelNotFound) return 404;
     if (c == codes::kParamOutOfRange || c == codes::kParamCrossCheck || c == codes::kPreflightFailed || c == codes::kProgramInvalid) return 422;
     if (c == codes::kClientTooOld) return 426;

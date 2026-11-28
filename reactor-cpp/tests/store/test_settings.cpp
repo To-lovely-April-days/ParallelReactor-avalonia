@@ -495,3 +495,23 @@ TEST(store_settings, band_bounds_and_pid_rules) {
     CHECK(rules::pid(3, 1, 1, 1).has_value());
     CHECK_EQ(rules::pid(0, 1, 1, 328)->message, std::string("微分时间 D 须在 0–327 s 之间"));
 }
+
+// 允许远程控制（2026-11-29）：缺省关；存成 AllowRemoteControl；读回一致；旧文件没有 / 类型不对一律按关（安全侧）
+TEST(store_settings, allow_remote_control_defaults_off_and_roundtrips) {
+    SettingsState st;
+    CHECK(!st.settings.allow_remote_control);
+    CHECK(settings_from_json(kCSharpFile, st));   // C# 写的旧文件没有这一项
+    CHECK(!st.settings.allow_remote_control);
+    st.settings.allow_remote_control = true;
+    std::string out = settings_to_json(st);
+    CHECK(contains(out, "\"AllowRemoteControl\": true"));
+    SettingsState back;
+    CHECK(settings_from_json(out, back));
+    CHECK(back.settings.allow_remote_control);
+    SettingsState bad;
+    CHECK(settings_from_json(R"({ "Settings": { "AllowRemoteControl": "yes" } })", bad));
+    CHECK(!bad.settings.allow_remote_control);
+    SettingsState on;
+    CHECK(settings_from_json(R"({ "Settings": { "AllowRemoteControl": true } })", on));
+    CHECK(on.settings.allow_remote_control);
+}

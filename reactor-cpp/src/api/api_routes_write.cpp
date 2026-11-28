@@ -77,7 +77,7 @@ void Routes::write(ApiService& s, net::Router& r) {
     auto W = [self](WriteSpec spec, Binder b) { return [self, spec, b](const Request& q) { return self->command(q, spec, b); }; };
 
     // —— 全部停止 / 兼容急停 ——
-    r.post(P + "/estop", W({"estop", ActionClass::Stop, false, net::Role::Operator, true},
+    r.post(P + "/estop", W({"estop", ActionClass::Stop},
                            [](const nlohmann::json* b, const Request&, const Source&) {
                                Params p(b);
                                auto note = p.note("note");
@@ -244,7 +244,7 @@ void Routes::write(ApiService& s, net::Router& r) {
     }));
 
     // —— PID（admin）/ 自整定 ——
-    r.put(P + "/channels/{id}/pid/{band}", W({"pid.set", ActionClass::Control, false, net::Role::Admin},
+    r.put(P + "/channels/{id}/pid/{band}", W({"pid.set", ActionClass::Control},
                                              [](const nlohmann::json* body, const Request& q, const Source&) {
         auto ch = channel_arg(q);
         if (!ch.id) return ch.reject;
