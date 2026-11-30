@@ -23,7 +23,12 @@ namespace {
 
 constexpr double kPsi = 0.00689475729;
 
-struct SetState { int calib_ch = 0; int pid_band = 1; double calib_water = 5.0; bool calib_redo = false; };
+struct SetState {
+    int calib_ch = 0; int pid_band = 1; double calib_water = 5.0; bool calib_redo = false;
+    // 有线网口的草稿（点「应用」确认后才发给后台）
+    bool wired_dirty = false, wired_manual = false;
+    std::string wired_ip, wired_mask, wired_gw;
+};
 SetState& ss() {
     static SetState s;
     return s;
@@ -124,6 +129,141 @@ LampGroup* make_lamps(lv_obj_t* g, int right_x, int y, const std::vector<std::st
     return lg;
 }
 
+// ---------------------------------------------------------------- IP 地址键盘（设置 → 网络 → 有线固定地址，画布 Set-NetWiredKbd）
+// 四格显示，每格 0–255；打满 3 位或按「.」跳下一格；⌫ 删到空格时退回上一格。allow_empty：全部删掉 = 不填（网关）
+bool ip_parse(const std::string& s, int out[4]) {
+    int n = 0, v = -1;
+    for (size_t i = 0; i <= s.size(); ++i) {
+        char c = i < s.size() ? s[i] : '.';
+        if (c == '.') {
+            if (v < 0 || v > 255 || n >= 4) return false;
+            out[n++] = v;
+            v = -1;
+        } else if (c >= '0' && c <= '9') {
+            v = (v < 0 ? 0 : v * 10) + (c - '0');
+            if (v > 999) return false;
+        } else {
+            return false;
+        }
+    }
+    return n == 4;
+}
+// 掩码 → 前缀（不连续的掩码返回 -1）
+int mask_prefix(const std::string& m) {
+    int a[4];
+    if (!ip_parse(m, a)) return -1;
+    uint32_t v = ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) | ((uint32_t)a[2] << 8) | (uint32_t)a[3];
+    int pf = 0;
+    while (pf < 32 && (v & (0x80000000u >> pf))) ++pf;
+    if (pf == 0 || (pf < 32 && (v << pf) != 0)) return -1;
+    return pf;
+}
+
+struct IpPad {
+    std::string seg[4];
+    int cur = 0;
+    bool allow_empty = false;
+    lv_obj_t *dim = nullptr, *segs[4] = {}, *seg_l[4] = {}, *err = nullptr;
+    std::function<std::string(const std::string&)> check;   // 返回错误文字，空 = 可以
+    std::function<void(const std::string&)> done;
+
+    std::string value() const {
+        if (allow_empty && seg[0].empty() && seg[1].empty() && seg[2].empty() && seg[3].empty()) return "";
+        return seg[0] + "." + seg[1] + "." + seg[2] + "." + seg[3];
+    }
+    void paint() {
+        for (int i = 0; i < 4; ++i) {
+            lv_label_set_text(seg_l[i], seg[i].c_str());
+            lv_obj_center(seg_l[i]);
+            bool on = i == cur;
+            lv_obj_set_style_bg_color(segs[i], lv_color_hex(on ? 0xffffff : col::TILE), 0);
+            ring(segs[i], on ? col::BLUE : col::RING, on ? 2 : 1);
+        }
+        lv_label_set_text(err, "");
+    }
+    void key(char c) {
+        std::string& s = seg[cur];
+        if (c == '.') {
+            if (!s.empty() && cur < 3) ++cur;
+        } else if (c == 'b') {
+            if (s.empty() && cur > 0) --cur;
+            std::string& t = seg[cur];
+            if (!t.empty()) t.pop_back();
+        } else {
+            if (s.size() >= 3) { if (cur < 3) ++cur; else return; }
+            std::string& t = seg[cur];
+            std::string n = (t == "0" ? "" : t) + c;
+            if (std::stoi(n) > 255) return;
+            t = n;
+            if (t.size() == 3 && cur < 3) ++cur;
+        }
+        paint();
+    }
+    void ok() {
+        std::string v = value();
+        int a[4];
+        std::string e = v.empty() ? "" : !ip_parse(v, a) ? tr("四段都要填（每段 0–255）") : "";
+        if (e.empty() && check) e = check(v);
+        if (!e.empty()) { lv_label_set_text(err, e.c_str()); return; }
+        auto cb = done;
+        lv_obj_delete(dim);   // 删掉遮罩 → 删掉自己（LV_EVENT_DELETE）
+        if (cb) cb(v);
+    }
+
+    static void open(const std::string& title, const std::string& init, bool allow_empty, const std::string& hint,
+                     std::function<std::string(const std::string&)> check, std::function<void(const std::string&)> done) {
+        auto* p = new IpPad;
+        p->allow_empty = allow_empty;
+        p->check = std::move(check);
+        p->done = std::move(done);
+        int a[4];
+        if (ip_parse(init, a))
+            for (int i = 0; i < 4; ++i) p->seg[i] = std::to_string(a[i]);
+        p->cur = 3;
+        p->dim = modal_dim(115);
+        lv_obj_add_event_cb(p->dim, [](lv_event_t* e) { delete static_cast<IpPad*>(lv_event_get_user_data(e)); }, LV_EVENT_DELETE, p);
+        int W = lv_obj_get_width(p->dim), H = lv_obj_get_height(p->dim);
+        const int PW = 620, PH = 540;
+        lv_obj_t* c = box(p->dim, (W - PW) / 2, std::max(8, (H - PH) / 2), PW, PH, 0xffffff, 16);
+        lv_obj_set_style_clip_corner(c, true, 0);
+        pop_shadow(c, 60, 24, 90);
+        lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t* hd = box(c, 0, 0, PW, 58, col::BLUE);
+        label_at(hd, 22, 16, title.c_str(), 19, 700, 0xffffff);
+        int sx = (PW - (4 * 86 + 3 * 22)) / 2;
+        for (int i = 0; i < 4; ++i) {
+            p->segs[i] = box(c, sx + i * 108, 76, 86, 56, col::TILE, 8);
+            p->seg_l[i] = label(p->segs[i], "", 26, 600, col::DEEP);
+            lv_obj_add_flag(p->segs[i], LV_OBJ_FLAG_CLICKABLE);
+            on_tap(p->segs[i], [p, i] { p->cur = i; p->paint(); });
+            if (i < 3) label_at(c, sx + i * 108 + 86 + 7, 92, ".", 28, 700, col::SEC);
+        }
+        lv_obj_t* h = label(c, hint.c_str(), 12.5, 400, col::MUT);
+        lv_obj_align(h, LV_ALIGN_TOP_MID, 0, 142);
+        p->err = label(c, "", 13.5, 700, col::RED);
+        lv_obj_align(p->err, LV_ALIGN_TOP_MID, 0, 162);
+        const char* keys = "123456789.0b";
+        int kw = (PW - 44 - 16) / 3, kh = 60;
+        for (int k = 0; k < 12; ++k) {
+            char ch = keys[k];
+            bool fn = ch == '.' || ch == 'b';
+            lv_obj_t* b = box(c, 22 + (k % 3) * (kw + 8), 188 + (k / 3) * (kh + 8), kw, kh, fn ? 0xe6ebf1 : 0xffffff, 10);
+            if (!fn) ring(b, 0xd5dee8, 2);
+            lv_obj_set_style_bg_color(b, lv_color_hex(0xdbe5f0), LV_STATE_PRESSED);
+            lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+            if (ch == 'b') lv_obj_center(icon(b, &ic::backspace24, col::INK));
+            else lv_obj_center(label(b, std::string(1, ch).c_str(), fn ? 26 : 24, fn ? 700 : 400, col::INK));
+            on_tap(b, [p, ch] { p->key(ch); });
+        }
+        lv_obj_t* ok = rect_btn(c, PW - 22 - 130, PH - 22 - 48, 130, 48, tr("确定"), true, col::BLUE, 15.5);
+        on_tap(ok, [p] { p->ok(); });
+        lv_obj_t* cancel = rect_btn(c, PW - 22 - 130 - 12 - 110, PH - 22 - 48, 110, 48, tr("取消"), false, 0xcfd9e4, 15.5);
+        lv_obj_set_style_text_color(lv_obj_get_child(cancel, 0), lv_color_hex(col::INK), 0);
+        on_tap(cancel, [p] { lv_obj_delete(p->dim); });
+        p->paint();
+    }
+};
+
 lv_obj_t* info_box(lv_obj_t* p, int x, int y, int w, const char* text) {
     lv_obj_t* b = box(p, x, y, w, 40, 0xf3f6f9, 8);
     lv_obj_t* l = label(b, text, 13.5, 400, col::SEC);
@@ -138,6 +278,101 @@ lv_obj_t* info_box(lv_obj_t* p, int x, int y, int w, const char* text) {
 }  // namespace
 
 void reset_settings_state() { ss() = SetState{}; }
+
+// ---------------------------------------------------------------- 有线网口：改地址 / 应用确认（成员函数和预览截图共用）
+// 点地址 / 掩码 / 网关 → IP 键盘
+static void wired_edit(App& app, int kind, const std::string& name, std::function<void()> refresh) {
+    auto& S = ss();
+    std::string init = kind == 0 ? S.wired_ip : kind == 1 ? S.wired_mask : S.wired_gw;
+    std::string hint = kind == 0 ? tr("每段 0–255；按「.」跳到下一段")
+                     : kind == 1 ? tr("直连电脑一般用 255.255.255.0")
+                                 : tr("直连电脑不用填：全部删掉 = 不填");
+    auto check = [kind](const std::string& v) -> std::string {
+        int a[4];
+        if (v.empty()) return "";
+        ip_parse(v, a);
+        if (kind == 1) return mask_prefix(v) < 8 ? tr("子网掩码不对（例：255.255.255.0）") : "";
+        if (a[0] == 0 || a[0] == 127 || a[0] >= 224) return tr("第一段不能是 0、127 或 224 以上");
+        if (kind == 0 && (a[3] == 0 || a[3] == 255)) return tr("最后一段不能是 0 或 255");
+        return "";
+    };
+    IpPad::open(trf("有线网络 · %s", name.c_str()), init, kind == 2, hint, check, [kind, refresh](const std::string& v) {
+        auto& T = ss();
+        (kind == 0 ? T.wired_ip : kind == 1 ? T.wired_mask : T.wired_gw) = v;
+        T.wired_dirty = true;
+        refresh();
+    });
+}
+
+// 点「应用」：列出旧值 → 新值，提醒网线连着的电脑会断开（画布 Set-NetWiredApply）
+static void wired_confirm(App& app, std::function<void()> refresh) {
+    const auto& N = app.m().x.net;
+    auto S = ss();
+    int pf = mask_prefix(S.wired_mask);
+    if (S.wired_manual && pf < 0) { toast(tr("子网掩码不对（例：255.255.255.0）"), false); return; }
+    struct Row { std::string k, a, b; };
+    std::vector<Row> rows;
+    std::string old_mode = N.ethernetDhcp ? tr("自动") : tr("固定地址");
+    rows.push_back({tr("获取方式"), old_mode, S.wired_manual ? tr("固定地址") : tr("自动")});
+    std::string old_ip = N.ethernetDhcp ? (N.ethernetIp.empty() ? "—" : N.ethernetIp) : N.ethernetStaticIp;
+    if (S.wired_manual) {
+        rows.push_back({tr("本机地址"), old_ip, S.wired_ip});
+        rows.push_back({tr("子网掩码"), N.ethernetDhcp ? "—" : N.ethernetStaticMask, S.wired_mask});
+        if (!S.wired_gw.empty() || !N.ethernetStaticGateway.empty())
+            rows.push_back({tr("网关"), N.ethernetStaticGateway.empty() ? tr("不填") : N.ethernetStaticGateway,
+                            S.wired_gw.empty() ? tr("不填") : S.wired_gw});
+    }
+    DialogSpec d;
+    d.color = col::BLUE;
+    d.icon = nullptr;
+    d.title = S.wired_manual ? tr("改成固定地址？") : tr("改回自动获取？");
+    d.secondary = tr("先不改");
+    d.primary = tr("应用");
+    bool manual = S.wired_manual;
+    std::string ip = S.wired_ip;
+    d.body = [rows, manual, ip](lv_obj_t* b, int bw) {
+        int y = 0;
+        for (auto& r : rows) {
+            label_at(b, 0, y + 10, r.k.c_str(), 15, 400, col::MUT);
+            lv_obj_t* a = label_at(b, 120, y + 10, r.a.c_str(), 15, 400, col::MUT);
+            lv_obj_update_layout(a);
+            lv_obj_t* ar = label_at(b, 120 + lv_obj_get_width(a) + 10, y + 10, "→", 15, 400, col::MUT2);
+            lv_obj_update_layout(ar);
+            label_at(b, lv_obj_get_x(ar) + lv_obj_get_width(ar) + 10, y + 10, r.b.c_str(), 15, 700, col::INK);
+            box(b, 0, y + 39, bw, 1, col::DIV);
+            y += 40;
+        }
+        std::string warn = manual ? trf("有线网口马上换地址：现在通过网线连着的电脑会断开，要用 %s 重新连接。WiFi 不受影响，正在跑的程序也不受影响。", ip.c_str())
+                                  : std::string(tr("有线网口改为自动获取地址：直连的电脑会断开。WiFi 不受影响，正在跑的程序也不受影响。"));
+        lv_obj_t* wb = box(b, 0, y + 14, bw, 40, 0xfdf3e1, 10);
+        lv_obj_t* wl = label(wb, warn.c_str(), 13.5, 400, 0x8a5300);
+        lv_obj_set_width(wl, bw - 24);
+        lv_label_set_long_mode(wl, LV_LABEL_LONG_WRAP);
+        lv_obj_update_layout(wl);
+        lv_obj_set_height(wb, lv_obj_get_height(wl) + 20);
+        lv_obj_set_pos(wl, 12, 10);
+        return y + 14 + (int)lv_obj_get_height(wl) + 20;
+    };
+    d.on_primary = [&app, S, pf, refresh] {
+        app.act().set_wired_ip(!S.wired_manual, S.wired_ip, pf < 0 ? 24 : pf, S.wired_gw);
+        ss().wired_dirty = false;
+        refresh();
+    };
+    Dialog::open(d);
+}
+
+// 预览截图用（main.cpp --page set-net-wired*）：stage 0 固定地址草稿 / 1 再开 IP 键盘 / 2 再开应用确认
+void settings_debug_wired(App& app, int stage) {
+    auto& S = ss();
+    S.wired_dirty = true;
+    S.wired_manual = true;
+    S.wired_ip = "192.168.10.10";
+    S.wired_mask = "255.255.255.0";
+    S.wired_gw.clear();
+    app.go(PageId::Settings, 5);
+    if (stage == 1) wired_edit(app, 0, tr("本机地址"), [] {});
+    if (stage == 2) wired_confirm(app, [] {});
+}
 
 void settings_open_wifi_password(App& app, const std::string& ssid, const std::string& init) {
     TextKbdOpts o;
@@ -176,7 +411,13 @@ public:
                       m.x.net.connectedSsid.empty() ? 0 : (int)m.x.net.connectedSsid.size());
         std::string s = sig;
         for (int i = 1; i <= 8; ++i) s += m.ch(i).installed ? '1' : '0';
-        if (sec_ == 5) s += "/" + std::to_string((int)m.x.tls.known) + std::to_string((int)m.x.tls.tls) + m.x.tls.fingerprint;
+        if (sec_ == 5) {
+            const auto& N = m.x.net;
+            s += "/" + std::to_string((int)m.x.tls.known) + std::to_string((int)m.x.tls.tls) + m.x.tls.fingerprint + "/" +
+                 std::to_string((int)N.ethernetPresent) + std::to_string((int)N.ethernetPlugged) + std::to_string((int)N.ethernetConnected) +
+                 std::to_string((int)N.ethernetDhcp) + N.ethernetIp + "/" + N.ethernetStaticIp + "/" + N.ethernetStaticMask + "/" +
+                 N.ethernetStaticGateway;
+        }
         if (sec_ == 3) {
             s += "/" + std::to_string((int)std::lround(ss().calib_water * 100)) + "/" + std::to_string((int)ss().calib_redo) + "/" +
                  (L.calib ? L.calib->stage + std::to_string((int)L.calib->running) + std::to_string((int)L.calib->waitingOperator) : "none") +
@@ -720,7 +961,7 @@ private:
     // ---------------------------------------------------------------- 5 网络
     void network(const Model& m) {
         const auto& N = m.x.net;
-        header("网络", "连 WiFi 或网线；电脑远程看数据时用这里的地址");
+        header("网络", "连 WiFi 或网线；没有路由器时网线直连电脑，有线网口用固定地址");
         int lw = 559;
         const int RH = 72;   // 左栏底下「允许远程控制」那一组的高度（WiFi 列表让出这块）
         int nh = 60 + 86 + 34 + (int)N.nearby.size() * 54 + 50;
@@ -789,17 +1030,96 @@ private:
         }
         remote_block(m, 18, bh_ - 18 - RH, lw, RH);
         int rx = 18 + lw + 13, rw = bw_ - 18 - rx;
-        lv_obj_t* g2 = group(body_, rx, 56, rw, 88, "有线网络");
-        kv_row(g2, 14, 36, rw - 28, "以太网", N.ethernetPlugged ? N.ethernetIp : std::string(tr("未插网线")), nullptr, false, 14, 400);
-        lv_obj_t* g3 = group(body_, rx, 156, rw, 262, "IP 地址");
-        row_text(g3, 14, 36, rw - 28, "获取方式", "一般选自动");
-        make_lamps(g3, rw - 14, 40, {tr("自动"), tr("手动")}, N.dhcp ? 0 : 1, [this](int i) { act().set_ip_mode(i == 0); });
-        kv_row(g3, 14, 84, rw - 28, "本机地址", N.ip.empty() ? "—" : N.ip, nullptr, true, 15, 400);
-        kv_row(g3, 14, 132, rw - 28, "网关", N.gateway.empty() ? "—" : N.gateway, nullptr, true, 15, 400);
-        kv_row(g3, 14, 180, rw - 28, "主机名", N.hostname.empty() ? "—" : N.hostname, nullptr, true, 15, 400);
-        label_at(g3, 14, 236, tr("手动时可以改本机地址、子网掩码、网关和 DNS。"), 12.5, 400, col::SEC);
-        tls_block(m, rx, 156 + 262 + 12, rw);
+        int wh = wired_block(m, rx, 56, rw);
+        tls_block(m, rx, 56 + wh + 12, rw);
     }
+
+    // 有线网口（2026-11-30，画布 Set-NetWired*）：没有路由器时网线直连电脑，给有线网口设固定地址。
+    // 改动先进草稿（ss().wired_*），点「应用」确认后才发给后台；返回卡片高度
+    int wired_block(const Model& m, int x, int y, int w) {
+        const auto& N = m.x.net;
+        auto& S = ss();
+        int iw = w - 28;
+        if (!N.ethernetPresent) {
+            lv_obj_t* g = group(body_, x, y, w, 88, "有线网络");
+            kv_row(g, 14, 36, iw, "以太网", tr("这台机器没有有线网口"), nullptr, false, 14, 400);
+            return 88;
+        }
+        if (!S.wired_dirty) {   // 没在改：草稿跟着后台的值
+            S.wired_manual = !N.ethernetDhcp;
+            S.wired_ip = N.ethernetStaticIp.empty() ? "192.168.10.10" : N.ethernetStaticIp;
+            S.wired_mask = N.ethernetStaticMask.empty() ? "255.255.255.0" : N.ethernetStaticMask;
+            S.wired_gw = N.ethernetStaticGateway;
+        }
+        lv_obj_t* g = group(body_, x, y, w, 100, "有线网络");
+        // 右上状态：已连接（绿）/ 已插网线但没拿到地址（橙）/ 未插网线（灰）
+        lv_obj_t* st = N.ethernetConnected ? pill(g, tr("已连接"), 0x14995a, 0xd7f0e1, 13, nullptr, true)
+                       : N.ethernetPlugged ? pill(g, tr("已插网线 · 没有地址"), col::AMBER, 0xfbf1e0, 13, nullptr, true)
+                                           : pill(g, tr("未插网线"), col::SEC, 0xeef1f5, 13, nullptr, true);
+        lv_obj_update_layout(st);
+        lv_obj_set_pos(st, w - 14 - lv_obj_get_width(st), 11);
+        int ry = 42;
+        row_text(g, 14, ry, iw, "IP 地址", "接路由器选自动；直连电脑选固定", true, iw - 200);
+        make_lamps(g, w - 14, ry + 3, {tr("自动"), tr("固定地址")}, S.wired_manual ? 1 : 0, [this](int i) {
+            auto& T = ss();
+            T.wired_manual = i == 1;
+            T.wired_dirty = true;
+            refresh();
+        });
+        ry += 48;
+        bool changed = S.wired_manual != !N.ethernetDhcp;
+        if (!S.wired_manual) {
+            kv_row(g, 14, ry, iw, "本机地址", N.ethernetIp.empty() ? "—" : N.ethernetIp, nullptr, true, 15, 400);
+            ry += 48;
+            kv_row(g, 14, ry, iw, "网关", N.ethernetGateway.empty() ? "—" : N.ethernetGateway, nullptr, !changed, 15, 400);
+            ry += 48;
+        } else {
+            auto field = [&](const char* name, const char* sub, const std::string& v, const std::string& was, int kind) {
+                row_text(g, 14, ry, iw, name, sub, true, iw - 204);
+                lv_obj_t* f = box(g, w - 14 - 196, ry + 4, 196, 40, col::TILE, 8);
+                ring(f, col::RING, 2);
+                lv_obj_set_style_bg_color(f, lv_color_hex(0xe4edf7), LV_STATE_PRESSED);
+                lv_obj_add_flag(f, LV_OBJ_FLAG_CLICKABLE);
+                bool diff = v != was;
+                int tx = 12;
+                if (diff) { box(f, 10, 16, 8, 8, col::ORANGE, 4); tx = 24; }
+                label_at(f, tx, 10, v.empty() ? tr("不填") : v.c_str(), 15, 400, v.empty() ? col::MUT2 : col::INK);
+                on_tap(f, [this, kind, name] { edit_wired(kind, tr(name)); });
+                ry += 48;
+            };
+            bool was_manual = !N.ethernetDhcp;
+            field("本机地址", "电脑连这个地址", S.wired_ip, was_manual ? N.ethernetStaticIp : "", 0);
+            field("子网掩码", "", S.wired_mask, was_manual ? N.ethernetStaticMask : "", 1);
+            field("网关", "直连电脑不用填", S.wired_gw, was_manual ? N.ethernetStaticGateway : "", 2);
+            changed = changed || (was_manual && (S.wired_ip != N.ethernetStaticIp || S.wired_mask != N.ethernetStaticMask ||
+                                                 S.wired_gw != N.ethernetStaticGateway));
+            // 电脑那边怎么设：同一段，最后一段换个数
+            std::string net3 = S.wired_ip.substr(0, S.wired_ip.rfind('.'));
+            lv_obj_t* ib = info_box(g, 14, ry + 10, iw,
+                                    trf("直连电脑时，电脑的有线网卡设成 %s.x（x 填 2–254，和本机不一样），子网掩码 %s；然后在电脑上连 %s。",
+                                        net3.c_str(), S.wired_mask.c_str(), S.wired_ip.c_str()).c_str());
+            lv_obj_update_layout(ib);
+            ry += 10 + lv_obj_get_height(ib);
+        }
+        if (S.wired_manual || changed) {
+            // 应用（有改动才亮）/ 撤销修改
+            lv_obj_t* ap = rect_btn(g, w - 14 - 104, ry + 10, 104, 44, tr("应用"), true, changed ? col::BLUE : 0xc9d6e5, 15);
+            if (changed) on_tap(ap, [this] { confirm_wired(); });
+            if (changed) {
+                lv_obj_t* un = tool_btn(g, 0, ry + 10, tr("撤销修改"), nullptr, col::INK, 44, 15);
+                lv_obj_update_layout(un);
+                lv_obj_set_x(un, w - 14 - 104 - 10 - lv_obj_get_width(un));
+                on_tap(un, [this] { ss().wired_dirty = false; refresh(); });
+            }
+            ry += 10 + 44 + 4;
+        }
+        int h = ry + 12;
+        lv_obj_set_height(g, h);
+        return h;
+    }
+
+    void edit_wired(int kind, const std::string& name) { wired_edit(*app_, kind, name, [this] { refresh(); }); }
+    void confirm_wired() { wired_confirm(*app_, [this] { refresh(); }); }
 
     // 允许远程控制（决定记录 2026-11-29，同 TC-2）：关着时同一网络里的电脑（HTLab Helm）只能看，写命令一律被后台拒绝；
     // 打开后任何电脑都能操作，不再申请 / 允许 / 收回。只能在触屏上改（PATCH /settings 只在本机入口上有）

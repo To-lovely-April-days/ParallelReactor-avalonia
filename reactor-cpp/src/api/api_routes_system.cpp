@@ -62,8 +62,16 @@ bool valid_ipv4(const std::string& s) {
 
 struct NetState {
     bool available = false;
-    std::string wifi_dev, wifi_con, eth_dev, eth_state;
+    std::string wifi_dev, wifi_con, eth_dev, eth_state, eth_con;
 };
+
+// 子网前缀 ↔ 掩码（触屏写掩码 255.255.255.0，nmcli 要 /24）
+std::string prefix_to_mask(int pf) {
+    uint32_t m = pf <= 0 ? 0 : pf >= 32 ? 0xffffffffu : ~((1u << (32 - pf)) - 1);
+    char b[20];
+    std::snprintf(b, sizeof b, "%u.%u.%u.%u", (m >> 24) & 255, (m >> 16) & 255, (m >> 8) & 255, m & 255);
+    return b;
+}
 
 }  // namespace
 
@@ -91,9 +99,25 @@ void Routes::system(ApiService& s, net::Router& r) {
             } else if (f[1] == "ethernet" && st.eth_dev.empty()) {
                 st.eth_dev = f[0];
                 st.eth_state = f[2];
+                if (f[3] != "--") st.eth_con = f[3];
             }
         }
         return st;
+    };
+    // 有线网口的连接配置（NetworkManager 的 connection）。没插网线时没有「正在用的」，找已存的；一条都没有就返回空
+    auto eth_profile = [nm](const NetState& st) -> std::string {
+        if (!st.eth_con.empty()) return st.eth_con;
+        auto r = nm({"-t", "-f", "NAME,TYPE,DEVICE", "connection", "show"}, 3000);
+        std::string loose;
+        for (const auto& l : lines_of(r.out)) {
+            auto f = nmcli_split(l);
+            if (f.size() < 2 || f[1].find("ethernet") == std::string::npos) continue;
+            auto ifn = nm({"-g", "connection.interface-name", "connection", "show", f[0]}, 3000);
+            std::string bound = lines_of(ifn.out).empty() ? "" : lines_of(ifn.out)[0];
+            if (bound == st.eth_dev) return f[0];
+            if (bound.empty() && loose.empty()) loose = f[0];
+        }
+        return loose;
     };
     auto async = [self](std::function<void()> fn) {
         if (self->srv_) self->srv_->submit(std::move(fn));
@@ -105,12 +129,14 @@ void Routes::system(ApiService& s, net::Router& r) {
     };
 
     // —— GET /network ——
-    r.get(P + "/network", [nm, state](const Request&) {
+    r.get(P + "/network", [nm, state, eth_profile](const Request&) {
         auto st = state();
         char host[256] = {0};
         gethostname(host, sizeof host - 1);
         ojson j{{"wifiOn", false}, {"connectedSsid", nullptr}, {"ip", ""}, {"gateway", ""}, {"hostname", host}, {"strength", 0},
                 {"autoConnect", true}, {"scanning", false}, {"dhcp", true}, {"ethernetPlugged", false}, {"ethernetIp", ""},
+                {"ethernetPresent", !st.eth_dev.empty()}, {"ethernetConnected", false}, {"ethernetGateway", ""}, {"ethernetDhcp", true},
+                {"ethernetStaticIp", ""}, {"ethernetStaticMask", ""}, {"ethernetStaticGateway", ""},
                 {"nearby", ojson::array()}, {"available", st.available}};
         if (!st.available) return ok_json(j);
         auto radio = nm({"-t", "radio", "wifi"}, 3000);
@@ -136,10 +162,31 @@ void Routes::system(ApiService& s, net::Router& r) {
             if (ls.size() > 1) j["autoConnect"] = ls[1] == "yes";
         }
         if (!st.eth_dev.empty()) {
-            j["ethernetPlugged"] = st.eth_state == "connected";
-            std::string eip;
-            ip_of(st.eth_dev, eip, nullptr);
+            // 「unavailable」= 网口没有载波（没插网线）；插着线但自动拿不到地址时是 connecting / disconnected
+            j["ethernetPlugged"] = st.eth_state != "unavailable" && st.eth_state != "unmanaged";
+            j["ethernetConnected"] = st.eth_state == "connected";
+            std::string eip, egw;
+            ip_of(st.eth_dev, eip, &egw);
             j["ethernetIp"] = eip;
+            j["ethernetGateway"] = egw;
+            // 有线网口的配置（没插线时也读得到，触屏「固定地址」显示设好的值）
+            j["ethernetDhcp"] = true;
+            std::string con = eth_profile(st);
+            if (!con.empty()) {
+                auto m = nm({"-g", "ipv4.method,ipv4.addresses,ipv4.gateway", "connection", "show", con}, 3000);
+                auto ls = lines_of(m.out);
+                // -g 输出空值时整行缺失：按字段逐个取，不足的当空
+                std::string method = ls.size() > 0 ? ls[0] : "", addrs = ls.size() > 1 ? ls[1] : "", cgw = ls.size() > 2 ? ls[2] : "";
+                if (method == "manual") {
+                    j["ethernetDhcp"] = false;
+                    std::string a = addrs.substr(0, addrs.find(','));
+                    auto sl = a.find('/');
+                    int pf = sl == std::string::npos ? 24 : std::atoi(a.c_str() + sl + 1);
+                    j["ethernetStaticIp"] = a.substr(0, sl);
+                    j["ethernetStaticMask"] = prefix_to_mask(pf);
+                    j["ethernetStaticGateway"] = cgw == "--" ? "" : cgw;
+                }
+            }
         }
         std::vector<std::string> saved;
         auto sc = nm({"-t", "-f", "NAME,TYPE", "connection", "show"}, 3000);
@@ -272,19 +319,23 @@ void Routes::system(ApiService& s, net::Router& r) {
         return b;
     }), local);
 
-    r.put(P + "/network/ip", W(net_spec("network.ip"), [self, nm, need_nm](const nlohmann::json* body, const Request&, const Source&) {
+    // iface：wifi（默认，老版本触屏只发 mode）/ ethernet（有线网口：没有路由器时网线直连电脑用固定地址，2026-11-30）
+    r.put(P + "/network/ip", W(net_spec("network.ip"), [self, nm, need_nm, eth_profile](const nlohmann::json* body, const Request&, const Source&) {
         Params p(body);
         auto mode = p.str("mode");
+        auto iface = p.str("iface");
         auto addr = p.str("address");
         auto prefix = p.opt_int("prefix");
         auto gw = p.str("gateway");
         if (!p.bad() && (!mode || (*mode != "dhcp" && *mode != "manual"))) p.fail("mode 只能是 dhcp / manual");
+        if (!p.bad() && iface && *iface != "wifi" && *iface != "ethernet") p.fail("iface 只能是 wifi / ethernet");
         if (p.bad()) return Bound::bad(p.error);
         std::vector<std::string> dns;
         if (auto d = p.prop("dns"); d && d->is_array())
             for (const auto& x : *d)
                 if (x.is_string()) dns.push_back(x.get<std::string>());
         bool manual = *mode == "manual";
+        bool eth = iface && *iface == "ethernet";
         if (manual) {
             if (!addr || !valid_ipv4(*addr)) return Bound::reject("PARAM_OUT_OF_RANGE", "IP 地址写法不对（例：192.168.1.50）");
             if (!prefix || *prefix < 1 || *prefix > 32) return Bound::reject("PARAM_OUT_OF_RANGE", "子网前缀须在 1–32 之间");
@@ -295,11 +346,22 @@ void Routes::system(ApiService& s, net::Router& r) {
         std::string a = addr.value_or(""), g = gw.value_or("");
         int pf = prefix.value_or(24);
         Bound b;
-        b.exec = [self, nm, need_nm, manual, a, pf, g, dns](Commands&, const Source&, Done d) {
+        b.exec = [self, nm, need_nm, eth_profile, manual, eth, a, pf, g, dns](Commands&, const Source&, Done d) {
             NetState st;
             if (!need_nm(d, st)) return;
-            std::string con = !st.wifi_con.empty() ? st.wifi_con : std::string();
-            if (con.empty()) return d(OpResult::fail("NOT_FOUND", "现在没有连着的网络 · 先连上 WiFi 再改 IP"));
+            std::string con;
+            if (eth) {
+                if (st.eth_dev.empty()) return d(OpResult::fail("NOT_FOUND", "这台机器没有有线网口"));
+                con = eth_profile(st);
+                if (con.empty()) {  // 从没配过有线：新建一条绑在这个网口上的连接
+                    con = "reactor-wired";
+                    auto r = nm({"connection", "add", "type", "ethernet", "ifname", st.eth_dev, "con-name", con, "connection.autoconnect", "yes"});
+                    if (r.exit_code != 0) return d(OpResult::fail("HARDWARE_WRITE_FAILED", "建有线连接失败：" + trim(r.err)));
+                }
+            } else {
+                con = st.wifi_con;
+                if (con.empty()) return d(OpResult::fail("NOT_FOUND", "现在没有连着的网络 · 先连上 WiFi 再改 IP"));
+            }
             std::vector<std::string> args = {"connection", "modify", con};
             if (manual) {
                 std::string dl;
@@ -310,9 +372,18 @@ void Routes::system(ApiService& s, net::Router& r) {
             }
             auto r = nm(args);
             if (r.exit_code != 0) return d(OpResult::fail("HARDWARE_WRITE_FAILED", "改 IP 失败：" + trim(r.err)));
-            nm({"connection", "up", con}, 20000);
+            std::string msg = manual ? (eth ? "有线网口已改为固定 IP " : "已改为固定 IP ") + a : (eth ? "有线网口已改为自动获取 IP" : "已改为自动获取 IP（DHCP）");
+            bool wait_cable = false;
+            if (eth) {
+                // 没插网线时 up 会失败：配置已存，插上线后 NetworkManager 自己用它（result.waitCable 让触屏提示）
+                auto up = nm({"connection", "up", con, "ifname", st.eth_dev}, 20000);
+                wait_cable = up.exit_code != 0 && st.eth_state == "unavailable";
+                if (wait_cable) msg += " · 网线插上后生效";
+            } else {
+                nm({"connection", "up", con}, 20000);
+            }
             self->bump_network();
-            d(OpResult::done(manual ? "已改为固定 IP " + a : "已改为自动获取 IP（DHCP）", "ok", ojson{{"dhcp", !manual}}));
+            d(OpResult::done(msg, "ok", eth ? ojson{{"ethernetDhcp", !manual}, {"waitCable", wait_cable}} : ojson{{"dhcp", !manual}}));
         };
         return b;
     }), local);

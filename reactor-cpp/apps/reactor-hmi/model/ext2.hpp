@@ -162,6 +162,9 @@ struct NetworkExt {
     int strength = 4; bool autoConnect = true;
     std::vector<WifiNet> nearby;
     bool ethernetPlugged = false; std::string ethernetIp;
+    // 有线网口自己的设置（2026-11-30：没有路由器时网线直连电脑，给有线网口设固定地址）
+    bool ethernetPresent = false, ethernetConnected = false, ethernetDhcp = true;
+    std::string ethernetGateway, ethernetStaticIp, ethernetStaticMask, ethernetStaticGateway;
     bool dhcp = true;
     bool scanning = false;
 };

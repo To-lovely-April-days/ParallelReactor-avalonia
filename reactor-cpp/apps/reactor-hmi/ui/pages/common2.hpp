@@ -71,6 +71,7 @@ std::string& records_select();                 // 记录页要选中的运行 id
 void records_open_export(App& app);            // Rec-Export
 void records_open_range_export(App& app);      // Rec-RangeExport
 void settings_open_wifi_password(App& app, const std::string& ssid, const std::string& init = "");  // Set-NetPw
+void settings_debug_wired(App& app, int stage);  // 预览：有线固定地址草稿 / IP 键盘 / 应用确认
 void settings_confirm_quit(App& app);
 
 // 页面工厂

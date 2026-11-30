@@ -160,6 +160,7 @@ public:
     void wifi_forget(const std::string& ssid) override;
     void wifi_disconnect() override;
     void set_ip_mode(bool dhcp) override;
+    void set_wired_ip(bool dhcp, const std::string& addr, int prefix, const std::string& gw) override;
     void regenerate_tls() override;
     void comm_test(const std::string& module) override;
     void comm_reconnect(const std::string& module) override;

@@ -985,6 +985,15 @@ void NetActions::wifi_connect(const std::string& ssid, const std::string& pw) {
 void NetActions::wifi_forget(const std::string& ssid) { cmd("DELETE", "/network/wifi/saved/" + url_encode(ssid), nullptr, {NetBackend::Network}); }
 void NetActions::wifi_disconnect() { cmd("POST", "/network/wifi/disconnect", json::object(), {NetBackend::Network}); }
 void NetActions::set_ip_mode(bool dhcp) { cmd("PUT", "/network/ip", {{"mode", dhcp ? "dhcp" : "manual"}}, {NetBackend::Network}); }
+void NetActions::set_wired_ip(bool dhcp, const std::string& addr, int prefix, const std::string& gw) {
+    json b = {{"iface", "ethernet"}, {"mode", dhcp ? "dhcp" : "manual"}};
+    if (!dhcp) { b["address"] = addr; b["prefix"] = prefix; b["gateway"] = gw; }
+    std::string ok = dhcp ? std::string("有线网口已改为自动获取地址") : "有线网口已改为固定地址 " + addr;
+    cmd("PUT", "/network/ip", b, {NetBackend::Network}, ok, false, [this](const Reply& r) {
+        if (r.ok() && r.json.is_object() && r.json.contains("result") && j_bool(r.json["result"], "waitCable"))
+            result(true, "网线插上后生效");
+    });
+}
 void NetActions::regenerate_tls() {
     cmd("POST", "/system/tls/regenerate", json::object(), {NetBackend::Tls}, "证书已重新生成 · PC 端要重新核对指纹");
 }

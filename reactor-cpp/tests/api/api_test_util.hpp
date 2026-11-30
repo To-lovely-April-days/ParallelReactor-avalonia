@@ -62,7 +62,8 @@ struct ApiRig {
     std::shared_ptr<net::TlsCertStore> tls_store;
     std::atomic<int64_t> wall_skew_ms{0};   // 接口层的墙钟拨快多少（测「PC 控制中」60 s 过期）
 
-    explicit ApiRig(std::function<void(net::ApiConfig&)> tweak = {}) {
+    // nmcli：默认没有（GET /network 回 available=false）；网络测试传一个假 nmcli 脚本
+    explicit ApiRig(std::function<void(net::ApiConfig&)> tweak = {}, std::vector<std::string> nmcli = {"/nonexistent-nmcli"}) {
         char tmpl[] = "/tmp/rapi-XXXXXX";
         dir = mkdtemp(tmpl);
         events = std::make_unique<store::EventStore>(dir);
@@ -109,7 +110,7 @@ struct ApiRig {
         apid.data_dir = dir;
         apid.usb_root = dir + "/media";
         apid.config_dir = dir;
-        apid.nmcli = {"/nonexistent-nmcli"};
+        apid.nmcli = nmcli;
         apid.tls = tls_store;
         apid.wall_ms = [this] { return reactor::wall_ms() + wall_skew_ms.load(); };
         api = std::make_unique<api::ApiService>(apid);

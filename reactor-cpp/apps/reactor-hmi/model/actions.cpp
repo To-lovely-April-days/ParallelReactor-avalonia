@@ -97,6 +97,10 @@ void LoggingActions::wifi_connect(const std::string& ssid, const std::string& pw
 void LoggingActions::wifi_forget(const std::string& ssid) { LOGA("wifi_forget %s", ssid.c_str()); FWD(wifi_forget(ssid)); }
 void LoggingActions::wifi_disconnect() { LOGA("wifi_disconnect"); FWD(wifi_disconnect()); }
 void LoggingActions::set_ip_mode(bool dhcp) { LOGA("set_ip_mode %s", dhcp ? "dhcp" : "manual"); FWD(set_ip_mode(dhcp)); }
+void LoggingActions::set_wired_ip(bool dhcp, const std::string& addr, int prefix, const std::string& gw) {
+    LOGA("set_wired_ip %s %s/%d gw=%s", dhcp ? "dhcp" : "manual", addr.c_str(), prefix, gw.c_str());
+    FWD(set_wired_ip(dhcp, addr, prefix, gw));
+}
 void LoggingActions::regenerate_tls() { LOGA("regenerate_tls"); FWD(regenerate_tls()); }
 void LoggingActions::comm_test(const std::string& m) { LOGA("comm_test %s", m.c_str()); FWD(comm_test(m)); }
 void LoggingActions::comm_reconnect(const std::string& m) { LOGA("comm_reconnect %s", m.c_str()); FWD(comm_reconnect(m)); }

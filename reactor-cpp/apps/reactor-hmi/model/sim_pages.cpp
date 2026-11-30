@@ -404,6 +404,8 @@ void SimSource::build_pages() {
 
     // ---- 网络 ----
     x.net.wifiOn = true; x.net.connectedSsid = "Lab-5G"; x.net.ip = "192.168.1.36"; x.net.strength = 4;
+    x.net.ethernetPresent = true; x.net.ethernetPlugged = true; x.net.ethernetConnected = true;
+    x.net.ethernetIp = "192.168.1.52"; x.net.ethernetGateway = "192.168.1.1";
     x.net.nearby = {{"Lab-2.4G", true, 4, false}, {"HTLAB-Office", true, 3, false}, {"Guest", false, 3, false},
                     {"Instrument-AP", true, 2, false}, {"TP-LINK_8F21", true, 1, false}};
     // ---- PC 连接加密（假指纹）----
@@ -795,6 +797,20 @@ void SimSource::wifi_disconnect() {
     n.connectedSsid.clear();
 }
 void SimSource::set_ip_mode(bool dhcp) { m_.x.net.dhcp = dhcp; }
+void SimSource::set_wired_ip(bool dhcp, const std::string& addr, int prefix, const std::string& gw) {
+    auto& n = m_.x.net;
+    n.ethernetDhcp = dhcp;
+    if (dhcp) {
+        n.ethernetStaticIp.clear(); n.ethernetStaticMask.clear(); n.ethernetStaticGateway.clear();
+        n.ethernetIp = n.ethernetPlugged ? "192.168.1.52" : "";
+        return;
+    }
+    uint32_t m = prefix >= 32 ? 0xffffffffu : ~((1u << (32 - prefix)) - 1);
+    char b[20];
+    std::snprintf(b, sizeof b, "%u.%u.%u.%u", (m >> 24) & 255, (m >> 16) & 255, (m >> 8) & 255, m & 255);
+    n.ethernetStaticIp = addr; n.ethernetStaticMask = b; n.ethernetStaticGateway = gw;
+    if (n.ethernetPlugged) n.ethernetIp = addr;
+}
 // 模拟：换一串假指纹（真机由 reactord 生成新的自签证书）
 void SimSource::regenerate_tls() {
     static uint32_t seed = 0x9e3779b9u;

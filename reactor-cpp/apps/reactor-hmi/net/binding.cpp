@@ -631,6 +631,14 @@ void parse_network(const json& j, m::NetworkExt& n) {
         n.nearby.push_back({j_str(w, "ssid"), j_bool(w, "secured", true), static_cast<int>(j_int(w, "strength", 1)), j_bool(w, "saved")});
     n.ethernetPlugged = j_bool(j, "ethernetPlugged");
     n.ethernetIp = j_str(j, "ethernetIp");
+    // 老后端没有这些字段：ethernetPresent 缺省按「插着线就有网口」
+    n.ethernetPresent = j_bool(j, "ethernetPresent", n.ethernetPlugged);
+    n.ethernetConnected = j_bool(j, "ethernetConnected", n.ethernetPlugged);
+    n.ethernetDhcp = j_bool(j, "ethernetDhcp", true);
+    n.ethernetGateway = j_str(j, "ethernetGateway");
+    n.ethernetStaticIp = j_str(j, "ethernetStaticIp");
+    n.ethernetStaticMask = j_str(j, "ethernetStaticMask");
+    n.ethernetStaticGateway = j_str(j, "ethernetStaticGateway");
     n.dhcp = j_bool(j, "dhcp", true);
     n.scanning = j_bool(j, "scanning");
 }

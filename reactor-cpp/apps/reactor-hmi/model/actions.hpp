@@ -85,6 +85,8 @@ public:
     virtual void wifi_forget(const std::string& ssid) = 0;        // DELETE /network/wifi/saved/{ssid}
     virtual void wifi_disconnect() = 0;                           // POST /network/wifi/disconnect
     virtual void set_ip_mode(bool dhcp) = 0;                      // PUT /network/ip {mode: dhcp|manual}
+    // 有线网口：自动 / 固定地址（PUT /network/ip {iface: ethernet, mode, address, prefix, gateway}）；gw 空 = 不设网关
+    virtual void set_wired_ip(bool dhcp, const std::string& addr, int prefix, const std::string& gw) = 0;
     virtual void regenerate_tls() = 0;                            // POST /system/tls/regenerate（只本机；换证书，PC 要重新核对指纹）
     virtual void comm_test(const std::string& module) = 0;        // POST /device/comm/{module}/test
     virtual void comm_reconnect(const std::string& module) = 0;   // POST /device/comm/{module}/reconnect
@@ -145,6 +147,7 @@ public:
     void wifi_forget(const std::string& ssid) override;
     void wifi_disconnect() override;
     void set_ip_mode(bool dhcp) override;
+    void set_wired_ip(bool dhcp, const std::string& addr, int prefix, const std::string& gw) override;
     void regenerate_tls() override;
     void comm_test(const std::string& module) override;
     void comm_reconnect(const std::string& module) override;

@@ -111,7 +111,9 @@ const std::vector<std::string>& page_names() {
         // 程序暂停 / 继续（2026-11-29）
         "prog-paused", "pause-ask", "chan-quick-paused", "main-paused",
         // 快捷面板开着的格子 + 搅拌按钮开着（2026-11-30）
-        "chan-quick-on"};
+        "chan-quick-on",
+        // 有线网口固定地址（2026-11-30）
+        "set-net-wired", "set-net-wired-kbd", "set-net-wired-apply"};
     return v;
 }
 
@@ -441,6 +443,11 @@ void setup_page(Session& s, const std::string& name) {
     else if (name == "prog-paused") { s.act->pause_program(3); refresh(); app.go(PageId::Program, 3); }
     else if (name == "pause-ask") { app.go(PageId::Program, 3); app.pause_confirm(3); }
     else if (name == "chan-quick-paused") { s.act->pause_program(3); refresh(); app.go(PageId::Home, 0); app.open_quick(3); }
+    else if (name == "set-net-wired" || name == "set-net-wired-kbd" || name == "set-net-wired-apply") {
+        kit::AlarmFull::hide();
+        kit::Bubble::hide();
+        settings_debug_wired(app, name == "set-net-wired" ? 0 : name == "set-net-wired-kbd" ? 1 : 2);
+    }
     else if (name == "chan-quick-on") {  // 5 号加热中 + 进气阀开（先开手动阀控）+ 搅拌开着
         s.act->manual_valve(true);
         s.act->heat(5, true);
