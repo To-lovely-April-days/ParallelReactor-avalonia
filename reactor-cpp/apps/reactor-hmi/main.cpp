@@ -109,7 +109,9 @@ const std::vector<std::string>& page_names() {
         // 远程控制（HTLab Helm，2026-11-29）：顶栏「… 控制中」
         "main-remote",
         // 程序暂停 / 继续（2026-11-29）
-        "prog-paused", "pause-ask", "chan-quick-paused", "main-paused"};
+        "prog-paused", "pause-ask", "chan-quick-paused", "main-paused",
+        // 快捷面板开着的格子 + 搅拌按钮开着（2026-11-30）
+        "chan-quick-on"};
     return v;
 }
 
@@ -439,6 +441,16 @@ void setup_page(Session& s, const std::string& name) {
     else if (name == "prog-paused") { s.act->pause_program(3); refresh(); app.go(PageId::Program, 3); }
     else if (name == "pause-ask") { app.go(PageId::Program, 3); app.pause_confirm(3); }
     else if (name == "chan-quick-paused") { s.act->pause_program(3); refresh(); app.go(PageId::Home, 0); app.open_quick(3); }
+    else if (name == "chan-quick-on") {  // 5 号加热中 + 进气阀开（先开手动阀控）+ 搅拌开着
+        s.act->manual_valve(true);
+        s.act->heat(5, true);
+        s.act->set_valve(5, true);
+        s.act->stir_run(true);
+        refresh();
+        kit::AlarmFull::hide();  // 模拟数据里 7 号的超压联锁全屏会盖住主页：这一张只看面板和右边竖栏
+        app.go(PageId::Home, 0);
+        app.open_quick(5);
+    }
     else if (name == "main-paused") { s.act->pause_program(3); refresh(); app.go(PageId::Home, 0); }
     else std::fprintf(stderr, "不认识的页面 %s（可用：见 --help）\n", name.c_str());
 }

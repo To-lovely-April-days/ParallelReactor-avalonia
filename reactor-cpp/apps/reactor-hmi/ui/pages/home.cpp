@@ -46,6 +46,24 @@ public:
                 app_->act().stir_run(true);
             }
         });
+        // 搅拌开着：外圈一段蓝弧一直在转（画布 Opt-QuickStates；和手动阀控的呼吸光环是一对）。挂在竖栏卡片上，理由同光环
+        {
+            int d = 72;  // 再大会压到下面的「搅拌」两个字
+            spin_ = lv_arc_create(c);
+            lv_obj_remove_style_all(spin_);
+            lv_obj_set_pos(spin_, w / 2 - d / 2, 50 + 31 - d / 2);
+            lv_obj_set_size(spin_, d, d);
+            lv_arc_set_bg_angles(spin_, 0, 360);
+            lv_arc_set_angles(spin_, 0, 90);
+            lv_obj_set_style_arc_width(spin_, 2, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(spin_, lv_color_hex(0xcfe0f1), LV_PART_MAIN);
+            lv_obj_set_style_arc_width(spin_, 3, LV_PART_INDICATOR);
+            lv_obj_set_style_arc_color(spin_, lv_color_hex(col::BLUE), LV_PART_INDICATOR);
+            lv_obj_set_style_arc_rounded(spin_, true, LV_PART_INDICATOR);
+            lv_obj_remove_flag(spin_, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_flag(spin_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_to_index(spin_, lv_obj_get_index(stir_.root));  // 放在圆钮后面
+        }
         rpm_ = box(c, (w - 78) / 2, 175, 78, 38, col::TILE, 8);
         ring(rpm_, col::RING, 2);
         rpm_v_ = label(rpm_, "", 16, 600, col::DEEP);
@@ -89,9 +107,8 @@ public:
         const auto& s = m.snap.stir;
         char b[32];
         std::snprintf(b, sizeof b, "%d rpm", s.rpmSp);
-        double rmax = std::max(50.0, m.settings.limits.rpmMax);
-        stir_.set(s.on, s.on ? b : tr("停"), s.on ? col::BLUE : col::SEC, s.on ? (int)(360.0 * s.rpmSp / rmax * 0.28) + 0 : 0);
-        if (s.on) lv_arc_set_angles(stir_.arc, 0, 100);
+        stir_.set(s.on, s.on ? b : tr("停"), s.on ? col::BLUE : col::SEC, 0);
+        set_stir_look(s.on);
         lv_label_set_text_fmt(rpm_v_, "%d", s.rpmSp);
         lv_obj_update_layout(rpm_);
         int tw = lv_obj_get_width(rpm_v_) + 4 + lv_obj_get_width(rpm_u_);
@@ -109,6 +126,36 @@ public:
     }
 
 private:
+    // 搅拌开着：圆填蓝、图标变白、右上小点藏掉，外圈蓝弧转（1.6 s 一圈）；转速框描蓝、数字变蓝加粗
+    void set_stir_look(bool on) {
+        lv_obj_set_style_bg_color(stir_.circle, lv_color_hex(on ? col::BLUE : 0xffffff), 0);
+        ring(stir_.circle, on ? col::BLUE : 0xdbe5f0, 3);
+        icon_color(stir_.icon, on ? 0xffffff : col::ST_GRY);
+        if (on) lv_obj_add_flag(stir_.dot, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(stir_.dot, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(rpm_, lv_color_hex(on ? 0xeaf2fb : col::TILE), 0);
+        ring(rpm_, on ? col::BLUE : col::RING, 2);
+        lv_obj_set_style_text_color(rpm_v_, lv_color_hex(on ? col::BLUE : col::DEEP), 0);
+        lv_obj_set_style_text_font(rpm_v_, font(16, on ? 700 : 600), 0);
+        lv_obj_set_style_text_color(rpm_u_, lv_color_hex(on ? col::BLUE : col::MUT), 0);
+        if (on == spin_on_) return;
+        spin_on_ = on;
+        lv_anim_delete(spin_, nullptr);
+        if (!on) {
+            lv_obj_add_flag(spin_, LV_OBJ_FLAG_HIDDEN);
+            return;
+        }
+        lv_obj_remove_flag(spin_, LV_OBJ_FLAG_HIDDEN);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, spin_);
+        lv_anim_set_values(&a, 0, 360);
+        lv_anim_set_duration(&a, 1600);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&a, lv_anim_path_linear);
+        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_arc_set_rotation(static_cast<lv_obj_t*>(o), v); });
+        lv_anim_start(&a);
+    }
     // 手动阀控打开：圆填绿、图标变白、右上小点藏掉，两圈光环一明一暗（1.2 s 一个来回，第二圈晚半拍）
     void set_valve_look(bool on) {
         lv_obj_set_style_bg_color(valve_.circle, lv_color_hex(on ? col::GREEN : 0xffffff), 0);
@@ -142,6 +189,8 @@ private:
     ColBtn stir_, valve_;
     lv_obj_t* halo_[2] = {nullptr, nullptr};
     bool halo_on_ = false;
+    lv_obj_t* spin_ = nullptr;
+    bool spin_on_ = false;
     lv_obj_t *rpm_ = nullptr, *rpm_v_ = nullptr, *rpm_u_ = nullptr, *stop_n_ = nullptr;
     int stop_y_ = 0;
 };

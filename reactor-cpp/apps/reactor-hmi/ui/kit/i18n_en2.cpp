@@ -11,6 +11,8 @@ const std::unordered_map<std::string, const char*>& en_table2() {
         {"PC 控制中", "PC in control"}, {"%s 控制中", "%s in control"}, {"允许远程控制", "Allow remote control"},
         {"关着时电脑只能看；打开后同一网络里的电脑可以启动、停止和改设定",
          "Off: PCs can only watch. On: PCs on this network can start, stop and change settings"},
+        // ---- 快捷面板：开关格子正在执行（2026-11-30）----
+        {"正在启动…", "Starting…"}, {"正在打开…", "Opening…"}, {"正在关闭…", "Closing…"},
         // ---- 气路图：点气源阀 / 排空阀 ----
         {"气源阀和排空阀要先在主页右边打开「手动阀控」才能开关。", "Turn on Manual valves (right side of Home) before switching the gas source and vent valves."},
         {"点反应釜进入这一路 · 点阀门开关，要先打开手动阀控", "Tap a vessel to open its channel · tap a valve to switch it (Manual valves must be on)"},

@@ -68,6 +68,9 @@ ICONS = [
          svg='<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#00559c" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.760V3.500a2.500 2.500 0 0 0-5 0v11.260a4.500 4.500 0 1 0 5 0z"></path></svg>'),
     dict(name='valve24', mode='a8', w=24, h=24,
          svg='<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#00559c" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h4M16 12h4M8 7l8 10V7L8 17z"></path></svg>'),
+    # 快捷面板开关格子的电源圆钮（画布 Opt-QuickStyles2 · K，2026-11-30 定）
+    dict(name='power20', mode='a8', w=20, h=20,
+         svg='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8a95a3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8M7 6.200a7 7 0 1 0 10 0"></path></svg>'),
     dict(name='refresh24', mode='a8', w=24, h=24,
          svg='<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#00559c" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v6h6M20 20v-6h-6M5 15a7 7 0 0 0 12 3M19 9A7 7 0 0 0 7 6"></path></svg>'),
     dict(name='refresh18', mode='a8', w=18, h=18,

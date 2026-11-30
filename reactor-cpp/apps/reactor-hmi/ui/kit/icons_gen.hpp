@@ -35,6 +35,7 @@ extern lv_image_dsc_t valve29;  // 29x29 A8
 extern lv_image_dsc_t play24;  // 24x24 A8
 extern lv_image_dsc_t thermo24;  // 24x24 A8
 extern lv_image_dsc_t valve24;  // 24x24 A8
+extern lv_image_dsc_t power20;  // 20x20 A8
 extern lv_image_dsc_t refresh24;  // 24x24 A8
 extern lv_image_dsc_t refresh18;  // 18x18 A8
 extern lv_image_dsc_t lock13;  // 13x13 A8

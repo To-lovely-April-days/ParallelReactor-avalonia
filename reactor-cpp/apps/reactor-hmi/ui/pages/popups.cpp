@@ -46,6 +46,72 @@ lv_obj_t* tile(lv_obj_t* p, int x, int y, const lv_image_dsc_t* im, const char* 
     return t;
 }
 
+// —— 手动一路的开关格子：电源圆钮（画布 Opt-QuickStyles2 · K，2026-11-30 定）——
+// 格子底色不变；左边 38 px 圆钮，右边两行「名字 / 状态」
+// 关：白圆 + 灰圈 + 灰电源图标，状态「关」灰字
+// 开：实心色圆 + 白电源图标 + 外圈淡色光环和光晕，状态粗体色字（加热 = 橙「加热中」，进气阀 = 绿「开」）
+// 正在执行：点下去到后台回话之间，圆钮换成转圈，状态「正在启动…」，这时再点不响应
+struct SwitchTile {
+    lv_obj_t *root = nullptr, *btn = nullptr, *icon = nullptr, *name = nullptr, *state = nullptr, *spin = nullptr;
+    int mode = -1;  // 0 关 1 开 2 正在执行
+    std::string text;
+
+    void create(lv_obj_t* p, int x, int y, const char* label_text) {
+        root = box(p, x, y, 157, 76, col::TILE, 12);
+        ring(root, col::RING, 2);
+        lv_obj_set_style_bg_color(root, lv_color_hex(0xe4edf7), LV_STATE_PRESSED);
+        btn = box(root, 14, 17, 38, 38, 0xffffff, 19);
+        icon = hmi::icon(btn, &ic::power20, col::ST_GRY);
+        lv_obj_center(icon);
+        spin = lv_spinner_create(root);
+        lv_obj_set_size(spin, 34, 34);
+        lv_obj_set_pos(spin, 16, 19);
+        lv_obj_set_style_arc_width(spin, 3, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(spin, 3, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(spin, lv_color_hex(col::DIV), LV_PART_MAIN);
+        lv_obj_set_style_arc_color(spin, lv_color_hex(col::BLUE), LV_PART_INDICATOR);
+        lv_obj_remove_flag(spin, LV_OBJ_FLAG_CLICKABLE);
+        name = label_at(root, 64, 17, label_text, 14.5, 400, col::INK);
+        state = label_at(root, 64, 40, "", 12.5, 400, col::MUT);
+    }
+    // m 0 关 / 1 开（color = 圆钮色，tcol = 状态字色）/ 2 正在执行
+    void set(int m, const std::string& t, uint32_t color, uint32_t tcol) {
+        if (m == mode && t == text) return;
+        lv_label_set_text(state, t.c_str());
+        text = t;
+        if (m == mode) return;
+        mode = m;
+        auto hide = [](lv_obj_t* o, bool h) { h ? lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN) : lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); };
+        hide(spin, m != 2);
+        hide(btn, m == 2);
+        bool on = m == 1;
+        lv_obj_set_style_bg_color(btn, lv_color_hex(on ? color : 0xffffff), 0);
+        ring(btn, on ? color : 0xc3cad3, 2);
+        icon_color(icon, on ? 0xffffff : col::ST_GRY);
+        // 开着：外圈 4 px 淡色光环 + 一圈光晕
+        lv_obj_set_style_outline_width(btn, on ? 4 : 0, 0);
+        lv_obj_set_style_outline_color(btn, lv_color_hex(color), 0);
+        lv_obj_set_style_outline_opa(btn, 51, 0);
+        lv_obj_set_style_outline_pad(btn, 0, 0);
+        lv_obj_set_style_shadow_width(btn, on ? 14 : 0, 0);
+        lv_obj_set_style_shadow_color(btn, lv_color_hex(color), 0);
+        lv_obj_set_style_shadow_opa(btn, 120, 0);
+        lv_obj_set_style_text_font(state, font(12.5, on ? 700 : 400), 0);
+        lv_obj_set_style_text_color(state, lv_color_hex(on ? tcol : m == 2 ? col::SEC : col::MUT), 0);
+    }
+};
+
+// 手动一路的面板状态：点了开 / 关以后等后台回话（快照里状态变过来，或 4 s 没变就当没成功、回到原样）
+struct QuickManual {
+    SwitchTile heat, valve;
+    lv_obj_t *sub = nullptr, *temp_tile_l = nullptr;
+    std::optional<bool> want_heat, want_valve;
+    uint32_t heat_at = 0, valve_at = 0;
+    App* app = nullptr;
+    lv_timer_t* timer = nullptr;  // 「正在执行」期间每 0.5 s 刷一次：快照不来也能按时退回
+    ~QuickManual() { if (timer) lv_timer_delete(timer); }
+};
+
 // 气泡旁边的小三角（转 45° 的白方块，露一半）
 void pointer(lv_obj_t* dim, int x, int y) {
     lv_obj_t* a = box(dim, x, y, 20, 20, 0xffffff);
@@ -93,26 +159,25 @@ lv_obj_t* open_chan_quick(App& app, int ch) {
     box(dim, right_side ? px : px + pw - 12, ay - 2, 12, 24, 0xffffff);
     label_at(p, 18, 15, trf("%d 号", ch).c_str(), 18, 700, col::INK);
     if (!run) {
-        char sub[64];
-        std::snprintf(sub, sizeof sub, "%s · %s °C", tr(c.state == "heating" ? "加热中" : c.state == "stopped" ? "手动停止" : "手动"),
-                      model::fmt_temp(c).c_str());
-        lv_obj_t* s = label_at(p, 61, 19, sub, 13, 400, col::MUT);
-        lv_obj_t* heat_lbl = nullptr;
-        bool heating = c.state == "heating";
-        lv_obj_t* t1 = tile(p, 18, 55, heating ? &ic::play24 : &ic::play24, tr(heating ? "停止加热" : "启动加热"), &heat_lbl);
-        on_tap(t1, [&app, ch] {
+        // 面板开着时跟快照刷新：开 / 关以后面板不关，格子当场变样子（2026-11-30）
+        auto* q = new QuickManual;
+        lv_obj_add_event_cb(p, [](lv_event_t* e) { delete static_cast<QuickManual*>(lv_event_get_user_data(e)); }, LV_EVENT_DELETE, q);
+        q->sub = label_at(p, 61, 19, "", 13, 400, col::MUT);
+        q->heat.create(p, 18, 55, tr("加热"));
+        on_tap(q->heat.root, [&app, ch, q] {
+            if (q->want_heat) return;  // 正在执行
             if (app.m().ch(ch).state == "heating") {
                 confirm_stop(tr("停止加热？"), trf("%d 号", ch), "", tr("这一路停止加热，阀门和搅拌不变。"), tr("不停"), tr("停止加热"),
+                             // 确认框点完时面板可能已被关掉（q 已删），这里不碰 q：快照回来格子自然变回「启动加热」
                              [&app, ch] { app.act().heat(ch, false); });
-            } else {
-                app.act().heat(ch, true);
+                return;
             }
-            app.close_overlays();
+            q->want_heat = true;
+            q->heat_at = lv_tick_get();
+            app.act().heat(ch, true);
+            if (app.overlay_update) app.overlay_update(app.m());
         });
-        char sp[48];
-        if (std::isnan(model::temp_sp(c))) std::snprintf(sp, sizeof sp, "%s — °C", tr("目标"));  // 还没设过
-        else std::snprintf(sp, sizeof sp, "%s %.0f °C", tr("目标"), c.tempSpC);
-        lv_obj_t* t2 = tile(p, 185, 55, &ic::thermo24, sp);
+        lv_obj_t* t2 = tile(p, 185, 55, &ic::thermo24, "", &q->temp_tile_l);
         on_tap(t2, [&app, ch] {
             const auto& cc = app.m().ch(ch);
             NumSpec s;
@@ -124,9 +189,9 @@ lv_obj_t* open_chan_quick(App& app, int ch) {
             s.current = model::fmt_temp(cc) + " °C";
             NumPad::open(s, [&app, ch](double v) { app.act().set_temp_sp(ch, v); });
         });
-        std::string vt = std::string(tr("进气阀")) + " · " + tr(c.valveOpen ? "开" : "关");
-        lv_obj_t* t3 = tile(p, 18, 141, &ic::valve24, vt.c_str());
-        on_tap(t3, [&app, ch] {
+        q->valve.create(p, 18, 141, tr("进气阀"));
+        on_tap(q->valve.root, [&app, ch, q] {
+            if (q->want_valve) return;  // 正在执行
             const Model& mm = app.m();
             if (!mm.snap.gas.manualValve) {
                 DialogSpec d;
@@ -142,7 +207,11 @@ lv_obj_t* open_chan_quick(App& app, int ch) {
                 Dialog::open(d);
                 return;
             }
-            app.act().set_valve(ch, !mm.ch(ch).valveOpen);
+            bool open = !mm.ch(ch).valveOpen;
+            q->want_valve = open;
+            q->valve_at = lv_tick_get();
+            app.act().set_valve(ch, open);
+            if (app.overlay_update) app.overlay_update(app.m());
         });
         lv_obj_t* t4 = tile(p, 185, 141, &ic::refresh24, tr("吸气量清零"));
         on_tap(t4, [&app, ch] { app.act().gas_zero(ch); });
@@ -150,7 +219,39 @@ lv_obj_t* open_chan_quick(App& app, int ch) {
         ring(full, 0x8fb1e3, 2);
         lv_obj_center(label(full, trf("全部设定 · 进入 %d 号 ›", ch).c_str(), 15, 400, col::BLUE));
         on_tap(full, [&app, ch] { app.go(PageId::ChanFull, ch); });
-        (void)s;
+        auto upd = [ch, q](const Model& mm) {
+            const auto& cc = mm.ch(ch);
+            bool heating = cc.state == "heating";
+            bool open = cc.valveOpen;
+            // 后台回话（快照里变过来）或等了 4 s 还没变（没成功：后台会另报原因）→ 结束「正在执行」
+            constexpr uint32_t kWaitMs = 4000;
+            if (q->want_heat && (*q->want_heat == heating || lv_tick_elaps(q->heat_at) > kWaitMs)) q->want_heat.reset();
+            if (q->want_valve && (*q->want_valve == open || lv_tick_elaps(q->valve_at) > kWaitMs)) q->want_valve.reset();
+            constexpr uint32_t kHeatTxt = 0xb8460a, kValveTxt = 0x0f7a4a;
+            if (q->want_heat) q->heat.set(2, tr("正在启动…"), col::ST_ORG, kHeatTxt);
+            else if (heating) q->heat.set(1, tr("加热中"), col::ST_ORG, kHeatTxt);
+            else q->heat.set(0, tr("关"), col::ST_ORG, kHeatTxt);
+            if (q->want_valve) q->valve.set(2, tr(*q->want_valve ? "正在打开…" : "正在关闭…"), col::GREEN, kValveTxt);
+            else q->valve.set(open ? 1 : 0, tr(open ? "开" : "关"), col::GREEN, kValveTxt);
+            // 标题行：「手动 · 25.0 °C」；加热中「加热中 · 42.3 → 80 °C」
+            char b[64];
+            if (heating) std::snprintf(b, sizeof b, "%s · %s → %.0f °C", tr("加热中"), model::fmt_temp(cc).c_str(), cc.tempSpC);
+            else std::snprintf(b, sizeof b, "%s · %s °C", tr(cc.state == "stopped" ? "手动停止" : "手动"), model::fmt_temp(cc).c_str());
+            lv_label_set_text(q->sub, b);
+            if (std::isnan(model::temp_sp(cc))) std::snprintf(b, sizeof b, "%s — °C", tr("目标"));  // 还没设过
+            else std::snprintf(b, sizeof b, "%s %.0f °C", tr("目标"), cc.tempSpC);
+            lv_label_set_text(q->temp_tile_l, b);
+            lv_obj_align(q->temp_tile_l, LV_ALIGN_TOP_MID, 0, 45);
+        };
+        upd(m);
+        app.overlay_update = upd;
+        q->app = &app;
+        q->timer = lv_timer_create(
+            [](lv_timer_t* t) {
+                auto* qq = static_cast<QuickManual*>(lv_timer_get_user_data(t));
+                if ((qq->want_heat || qq->want_valve) && qq->app->overlay_update) qq->app->overlay_update(qq->app->m());
+            },
+            500, q);
         return dim;
     }
     // —— 跑程序的一路：只给看，能去程序页 / 曲线 / 设定(只看) / 中止 ——
