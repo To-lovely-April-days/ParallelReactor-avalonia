@@ -662,10 +662,45 @@ int main(int argc, char** argv) {
 #else
     setup_page(*session, page);
     uint32_t last_pump = 0;
+#if LV_USE_SDL && LV_SDL_FULLSCREEN
+    // 开机时界面可能比「切到 1280×800」更早启动：窗口按 1920×1080 建好后分辨率才变，界面铺不满、触摸也对不上。
+    // 全屏时每 5 s 用 `xrandr --current` 看一次屏幕大小（板子上的 SDL 2.0.10 不会更新桌面分辨率的缓存，只能问 X），
+    // 连续两次和启动时不一样 → 退出，由 reactord-hmi.service（Restart=always）按新分辨率重新拉起
+    uint32_t last_mode_check = tick_ms();
+    int mode_mismatch = 0;
+    auto screen_size = [](int& w, int& h) {
+        FILE* f = ::popen("xrandr --current 2>/dev/null", "r");
+        if (!f) return false;
+        char line[256];
+        bool ok = false;
+        while (std::fgets(line, sizeof line, f))
+            if (const char* c = std::strstr(line, " current ")) { ok = std::sscanf(c, " current %d x %d", &w, &h) == 2; break; }
+        ::pclose(f);
+        return ok && w > 0 && h > 0;
+    };
+    // 和「启动时 X 报的大小」比（不和 SDL 给的 W×H 比：两者万一对不上，会每隔几秒重启一次停不下来）
+    int base_w = 0, base_h = 0;
+    bool have_base = screen_size(base_w, base_h);
+    if (have_base && (base_w != W || base_h != H))
+        std::printf("reactor-hmi：注意 X 报的屏幕是 %dx%d，窗口按 %dx%d 建的\n", base_w, base_h, W, H);
+#endif
     for (;;) {
         uint32_t now = tick_ms();
         if (now - last_pump >= (session->net ? 30u : 200u)) { pump(*session); last_pump = now; }
         if (session->net && session->net->quit_requested()) break;  // 设置 · 退出程序：只退界面
+#if LV_USE_SDL && LV_SDL_FULLSCREEN
+        if (!size_given && now - last_mode_check >= 5000) {
+            last_mode_check = now;
+            int sw = 0, sh = 0;
+            bool differs = have_base && screen_size(sw, sh) && (sw != base_w || sh != base_h);
+            mode_mismatch = differs ? mode_mismatch + 1 : 0;
+            if (mode_mismatch >= 2) {
+                std::printf("reactor-hmi：屏幕分辨率从 %dx%d 变成了 %dx%d，退出后按新分辨率重新启动\n", base_w, base_h, sw, sh);
+                std::fflush(stdout);
+                return 75;
+            }
+        }
+#endif
         uint32_t wait = lv_timer_handler();
         std::this_thread::sleep_for(std::chrono::milliseconds(wait < 5 ? 5 : (wait > 30 ? 30 : wait)));
     }
