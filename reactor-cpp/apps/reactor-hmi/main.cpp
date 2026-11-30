@@ -664,6 +664,7 @@ int main(int argc, char** argv) {
     uint32_t last_pump = 0;
 #if LV_USE_SDL && LV_SDL_FULLSCREEN
     // 开机时界面可能比「切到 1280×800」更早启动：窗口按 1920×1080 建好后分辨率才变，界面铺不满、触摸也对不上。
+    // （窗口是「桌面全屏」，SDL 不会自己切分辨率，见 lv_sdl_window.c；这里只管别人改了分辨率的情况）
     // 全屏时每 5 s 用 `xrandr --current` 看一次屏幕大小（板子上的 SDL 2.0.10 不会更新桌面分辨率的缓存，只能问 X），
     // 连续两次和启动时不一样 → 退出，由 reactord-hmi.service（Restart=always）按新分辨率重新拉起
     uint32_t last_mode_check = tick_ms();

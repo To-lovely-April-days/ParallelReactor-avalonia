@@ -345,7 +345,10 @@ static void window_create(lv_display_t * disp)
 
     int flag = SDL_WINDOW_RESIZABLE;
 #if LV_SDL_FULLSCREEN
-    flag |= SDL_WINDOW_FULLSCREEN;
+    /* reactor-cpp 改动（2026-11-30）：用「桌面全屏」，不让 SDL 自己切屏幕分辨率。
+     * 原来的 SDL_WINDOW_FULLSCREEN 会按窗口大小另挑一个显示模式：板子上 1280x800 是 xrandr 加的自定义模式，
+     * SDL 挑了屏幕自报的 1920x1080，界面运行时屏幕被切回 1080p（铺不满、点不准）。 */
+    flag |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 #endif
 
     int32_t hor_res = disp->hor_res;
