@@ -47,6 +47,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <memory>
 #include <string>
@@ -507,6 +508,7 @@ void teardown(std::unique_ptr<Session>& s) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);  // 日志一行一行进 journal（不然要等退出才一起出来）
     int W = 1280, H = 800;
     bool size_given = false;
     float scale_arg = 0;
@@ -666,7 +668,7 @@ int main(int argc, char** argv) {
     // 开机时界面可能比「切到 1280×800」更早启动：窗口按 1920×1080 建好后分辨率才变，界面铺不满、触摸也对不上。
     // （窗口是「桌面全屏」，SDL 不会自己切分辨率，见 lv_sdl_window.c；这里只管别人改了分辨率的情况）
     // 全屏时每 5 s 用 `xrandr --current` 看一次屏幕大小（板子上的 SDL 2.0.10 不会更新桌面分辨率的缓存，只能问 X），
-    // 连续两次和启动时不一样 → 退出，由 reactord-hmi.service（Restart=always）按新分辨率重新拉起
+    // 连续两次和窗口大小不一样 → 退出，由 reactord-hmi.service（Restart=always）重新拉起
     uint32_t last_mode_check = tick_ms();
     int mode_mismatch = 0;
     auto screen_size = [](int& w, int& h) {
@@ -679,11 +681,28 @@ int main(int argc, char** argv) {
         ::pclose(f);
         return ok && w > 0 && h > 0;
     };
-    // 和「启动时 X 报的大小」比（不和 SDL 给的 W×H 比：两者万一对不上，会每隔几秒重启一次停不下来）
-    int base_w = 0, base_h = 0;
-    bool have_base = screen_size(base_w, base_h);
-    if (have_base && (base_w != W || base_h != H))
-        std::printf("reactor-hmi：注意 X 报的屏幕是 %dx%d，窗口按 %dx%d 建的\n", base_w, base_h, W, H);
+    // 和窗口大小（W×H）比：屏幕被别人改了（开机时桌面自动登录会把屏幕改回 1920×1080，还会盖住界面）→ 重启界面，
+    // 服务的 ExecStartPre 先把屏幕切回 1280×800，新窗口也在桌面上面。
+    // 防死循环：2 分钟内因为这个重启超过 3 次就不再管（记在 /tmp，开机清空）
+    bool watch_mode = true;
+    {
+        const char* rec = "/tmp/reactor-hmi-mode-restarts";
+        long long first = 0;
+        int n = 0;
+        if (FILE* f = std::fopen(rec, "r")) {
+            if (std::fscanf(f, "%lld %d", &first, &n) != 2) { first = 0; n = 0; }
+            std::fclose(f);
+        }
+        long long t = (long long)std::time(nullptr);
+        if (t - first > 120) { first = t; n = 0; }
+        if (n >= 3) {
+            watch_mode = false;
+            std::printf("reactor-hmi：2 分钟内已因分辨率变化重启 %d 次，不再自动重启\n", n);
+        }
+    }
+    int start_w = 0, start_h = 0;
+    if (screen_size(start_w, start_h) && (start_w != W || start_h != H))
+        std::printf("reactor-hmi：启动时屏幕是 %dx%d，窗口按 %dx%d 建的\n", start_w, start_h, W, H);
 #endif
     for (;;) {
         uint32_t now = tick_ms();
@@ -693,10 +712,22 @@ int main(int argc, char** argv) {
         if (!size_given && now - last_mode_check >= 5000) {
             last_mode_check = now;
             int sw = 0, sh = 0;
-            bool differs = have_base && screen_size(sw, sh) && (sw != base_w || sh != base_h);
+            bool differs = watch_mode && screen_size(sw, sh) && (sw != W || sh != H);
             mode_mismatch = differs ? mode_mismatch + 1 : 0;
             if (mode_mismatch >= 2) {
-                std::printf("reactor-hmi：屏幕分辨率从 %dx%d 变成了 %dx%d，退出后按新分辨率重新启动\n", base_w, base_h, sw, sh);
+                std::printf("reactor-hmi：屏幕是 %dx%d，窗口是 %dx%d，退出后重新启动\n", sw, sh, W, H);
+                const char* rec = "/tmp/reactor-hmi-mode-restarts";
+                long long first = 0, t = (long long)std::time(nullptr);
+                int n = 0;
+                if (FILE* f = std::fopen(rec, "r")) {
+                    if (std::fscanf(f, "%lld %d", &first, &n) != 2) { first = 0; n = 0; }
+                    std::fclose(f);
+                }
+                if (t - first > 120) { first = t; n = 0; }
+                if (FILE* f = std::fopen(rec, "w")) {
+                    std::fprintf(f, "%lld %d\n", first, n + 1);
+                    std::fclose(f);
+                }
                 std::fflush(stdout);
                 return 75;
             }
